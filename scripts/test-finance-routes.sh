@@ -26,7 +26,7 @@ set -uo pipefail
 : "${CRM_URL:?CRM_URL is required}"
 : "${CRM_SQL:?CRM_SQL is required}"
 
-sql() { $CRM_SQL; }
+sql() { eval "$CRM_SQL"; }
 
 seed() {
     sql <<'SQL'
@@ -194,7 +194,10 @@ ok 'a payment edited in ChurchCRM keeps its key (its ids change)' \
     '(.items[] | select(.key == "k1")) as $p | $p.id == 20 and $p.total == 120 and ([.items[].key] == ["k2", "k5", "k1"])'
 
 # --- No value in an error or in the log ---
-LOG="$($CRM_LOG 2>/dev/null)"
+LOG="$(eval "$CRM_LOG" 2>/dev/null)"
+if [ -z "$LOG" ]; then
+    STATUS='-'; BODY='CRM_LOG printed nothing'; fail 'the ChurchCRM log can be read'
+fi
 for secret in "$SECRET_COMMENT" "$SECRET_AMOUNT_A" "$SECRET_AMOUNT_B"; do
     if printf '%s' "$LOG" | grep -qF -- "$secret"; then
         STATUS='-'; BODY="the log contains a value: $secret"; fail 'no amount or comment in the log'

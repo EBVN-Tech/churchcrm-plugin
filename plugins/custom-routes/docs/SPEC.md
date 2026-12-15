@@ -33,6 +33,8 @@ guess a match (by email or by name).
 | `PATCH /person/{id}/custom`, `PATCH /family/{id}/custom` | EditRecords, plus the security of each field |
 | `PATCH /person/{id}/properties` | EditRecords |
 | `GET /lists/{id}` | none beyond a valid key |
+| `GET /payments`, `GET /funds` | Finance (`User::isFinanceEnabled()`) |
+| `GET /persons/custom/{code}` | security of the field |
 | `GET /events/{id}/attendance` | none beyond a valid key |
 | `POST /events`, `PATCH /events/{id}`, `DELETE /events/{id}` | AddEvent |
 
@@ -130,6 +132,61 @@ setting is empty).
 All families, sorted by name, with `memberCount` (excluding the excluded group):
 `id`, `name`, `address1`, `address2`, `zip`, `city`, `homePhone`, `email`,
 `active`, `memberCount`.
+
+### `GET /payments?from=YYYY-MM-DD`
+
+Payments (`plg_PledgeOrPayment = 'Payment'`) dated `from` or later, one element per payment,
+sorted by date then `id`. Pledges are never returned. Needs the Finance permission:
+`403` otherwise. `isFinanceEnabled()` is also `false` when ChurchCRM's Finance module is
+turned off (`bEnabledFinance`), so the routes answer `403` then too.
+
+`from` is required: absent or not a real `YYYY-MM-DD` date, `422` with `fields.from` and
+without the received value.
+
+```json
+{ "success": true, "count": 1, "items": [ {
+  "key": "cash|0|3|1|2026-12-03", "id": 10, "date": "2026-12-03", "familyId": 3,
+  "method": "CASH", "total": 100,
+  "lines": [
+    { "id": 10, "fundId": 1, "amount": 61.37, "comment": "" },
+    { "id": 11, "fundId": 2, "amount": 38.63, "comment": "" }
+  ]
+} ] }
+```
+
+- ChurchCRM stores one row (`plg_plgID`) per fund. Rows that share a `plg_GroupKey` are one
+  payment: `key` is that GroupKey, `id` the smallest `plg_plgID` of the group, `lines` one entry
+  per row (sorted by `id`), `total` the sum of the amounts rounded to 2 decimals.
+- `familyId` is an integer, or `null` for a payment with no family.
+- `method` is ChurchCRM's code (`CASH`, `CHECK`, `BANKDRAFT`, `CREDITCARD`).
+- **`key` is the only stable identity.** `FinancialService::updatePledgeOrPayment()` (ChurchCRM
+  7.8.0) deletes the rows of the group then inserts them again under the same GroupKey: every
+  `plg_plgID` changes on each edit, so `id` and the line `id` values must not be stored as
+  identifiers. A caller that needs to find a payment again uses `key`. (Because the sort uses
+  `id`, an edited payment can change place among payments of the same date.)
+
+### `GET /funds`
+
+Every donation fund, active or not, sorted by name: `id`, `name`, `active` (boolean). Needs the
+Finance permission (`403` otherwise).
+
+```json
+{ "success": true, "count": 1, "items": [ { "id": 1, "name": "General", "active": true } ] }
+```
+
+### `GET /persons/custom/{code}`
+
+One person custom field (`c7`…) for every person where it is filled, sorted by `id`, without
+the members of the excluded group:
+
+```json
+{ "success": true, "count": 1, "items": [ { "id": 12, "value": "0042" } ] }
+```
+
+`value` is text: leading zeros are kept. Same rules as `GET /person/{id}/custom`: the code must
+be a custom field of persons, and not the external ID field (`422` with `fields.code`, without the
+received value); a field the account cannot see answers `403`. The code is checked against
+ChurchCRM's field definitions before it is used as a column name.
 
 ### `POST /person`
 
@@ -341,7 +398,9 @@ silently.
 
 - Responses and error messages never return a received value,
   only field names. Only exception: `GET …/custom`, which
-  returns the values the account is allowed to read.
+  returns the values the account is allowed to read, `GET /persons/custom/{code}`, which
+  returns one field for every person, and `GET /payments`, which returns amounts and
+  comments (Finance permission).
 - The plugin's logs only contain the route, the method and the
   exception type with its file and line. Never a value nor the message
   of an exception (an SQL error may quote a value).
@@ -378,6 +437,11 @@ change the base URL in the calling application, then uninstall
 
 Syntax: `php -l` with PHP 8.4 (version required by ChurchCRM 7.8.0), for
 example with `docker run --rm -v "$PWD":/app -w /app php:8.4-cli php -l …`.
+
+Finance routes (`/payments`, `/funds`, `/persons/custom/{code}`): `scripts/test-finance-routes.sh`
+calls them with `curl`, one scenario per criterion, on a disposable ChurchCRM 7.8.0 instance
+with fictional data (see the header of the script for the environment; `seed` creates the
+accounts, fields and funds). It writes to the database: never run it on a real instance.
 
 Behavior: HTTP calls on the instance, before any import of real
 data, with test records deleted afterwards. One scenario per row
