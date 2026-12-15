@@ -7,6 +7,7 @@
 
 use ChurchCRM\Authentication\AuthenticationManager;
 use ChurchCRM\dto\SystemConfig;
+use ChurchCRM\Plugins\CustomRoutes\FinanceController;
 use ChurchCRM\Plugins\CustomRoutes\HttpException;
 use ChurchCRM\Plugins\CustomRoutes\CustomRoutesPlugin;
 use ChurchCRM\Plugins\CustomRoutes\SyncController;
@@ -22,6 +23,7 @@ if ($plugin === null) {
     return;
 }
 $controller = new SyncController($plugin);
+$finance = new FinanceController();
 
 /**
  * Runs an action and formats the JSON response. Logs only contain the
@@ -115,6 +117,21 @@ $app->get('/custom-routes/persons', function (Request $request, Response $respon
 
 $app->get('/custom-routes/families', function (Request $request, Response $response) use ($controller, $respond): Response {
     return $respond($request, $response, fn () => $controller->list('family'));
+});
+
+// Read-only finance data (Finance permission): payments since a date, one element
+// per payment; donation funds.
+$app->get('/custom-routes/payments', function (Request $request, Response $response) use ($finance, $respond): Response {
+    return $respond($request, $response, fn () => $finance->payments($request->getQueryParams()['from'] ?? null));
+});
+
+$app->get('/custom-routes/funds', function (Request $request, Response $response) use ($finance, $respond): Response {
+    return $respond($request, $response, fn () => $finance->funds());
+});
+
+// One person custom field for every person where it is filled (donor number).
+$app->get('/custom-routes/persons/custom/{code}', function (Request $request, Response $response, array $args) use ($controller, $respond): Response {
+    return $respond($request, $response, fn () => $controller->readCustomField((string) $args['code']));
 });
 
 foreach (['person', 'family'] as $kind) {

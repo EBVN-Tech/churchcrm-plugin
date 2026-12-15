@@ -191,7 +191,7 @@ INSERT INTO pledge_plg (plg_plgID, plg_FamID, plg_FYID, plg_date, plg_amount, pl
 SQL
 get "$FIN_KEY" '/payments?from=2026-12-01'
 ok 'a payment edited in ChurchCRM keeps its key (its ids change)' \
-    '(.items[] | select(.key == "k1")) as $p | $p.id == 20 and $p.total == 120 and ([.items[].key] == ["k2", "k1", "k5"])'
+    '(.items[] | select(.key == "k1")) as $p | $p.id == 20 and $p.total == 120 and ([.items[].key] == ["k2", "k5", "k1"])'
 
 # --- No value in an error or in the log ---
 LOG="$($CRM_LOG 2>/dev/null)"

@@ -118,6 +118,33 @@ class CustomFields
     }
 
     /**
+     * Value of one field for every record where it is filled: [id, value].
+     * The code must come from definitions() (it is used as a column name).
+     *
+     * @return array<int, array{id: int, value: string}>
+     */
+    public static function valuesOfField(ConnectionInterface $con, string $kind, string $code): array
+    {
+        $t = self::TABLES[$kind];
+        $sql = sprintf(
+            "SELECT v.`%2\$s`, v.`%4\$s` FROM `%1\$s` v INNER JOIN `%3\$s` r ON r.`%2\$s` = v.`%2\$s` WHERE v.`%4\$s` IS NOT NULL AND v.`%4\$s` <> '' ORDER BY v.`%2\$s`",
+            $t['values'],
+            $t['key'],
+            $t['records'],
+            $code
+        );
+        $stmt = $con->prepare($sql);
+        $stmt->execute();
+
+        $rows = [];
+        while (($row = $stmt->fetch(\PDO::FETCH_NUM)) !== false) {
+            $rows[] = ['id' => (int) $row[0], 'value' => (string) $row[1]];
+        }
+
+        return $rows;
+    }
+
+    /**
      * Validates a {code: value} body and returns {code: SQL value}.
      *
      * @param array<string, mixed> $body
