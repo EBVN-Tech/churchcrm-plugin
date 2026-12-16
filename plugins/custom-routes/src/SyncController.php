@@ -135,6 +135,36 @@ class SyncController
     }
 
     /**
+     * One person custom field for every person where it is filled, without the
+     * excluded group: [{id, value}]. The value is text, leading zeros kept.
+     *
+     * Same rules as a single record: the external ID field is never readable
+     * and a field the account cannot see answers 403.
+     *
+     * @return array{0: int, 1: array<string, mixed>}
+     */
+    public function readCustomField(string $code): array
+    {
+        $user = $this->currentUser();
+        $excluded = array_flip($this->requireExcludedPersonIds());
+        $defs = CustomFields::definitions('person');
+        if (!isset($defs[$code]) || $code === $this->requireExternalIdCode('person')) {
+            throw new HttpException(422, 'Invalid data', ['code' => 'unknown field']);
+        }
+        if (!CustomFields::isAllowed($user, $defs[$code]['security'])) {
+            throw new HttpException(403, 'Missing permission on this field', ['code' => 'access denied']);
+        }
+
+        $con = Propel::getReadConnection(PersonTableMap::DATABASE_NAME);
+        $items = array_values(array_filter(
+            CustomFields::valuesOfField($con, 'person', $code),
+            fn (array $row) => !isset($excluded[$row['id']])
+        ));
+
+        return [200, ['success' => true, 'count' => count($items), 'items' => $items]];
+    }
+
+    /**
      * @param mixed $body
      *
      * @return array{0: int, 1: array<string, mixed>}

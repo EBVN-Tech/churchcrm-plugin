@@ -67,6 +67,9 @@ Base: `/plugins/custom-routes`. Fields, responses and errors in detail: [`docs/S
 | `PATCH` | `/{person,family}/{id}/custom` | writes custom fields | EditRecords + security of each field |
 | `PATCH` | `/person/{id}/properties` | sets or removes "Do not contact" (email, SMS) | EditRecords |
 | `PATCH` | `/person/{id}/note/{noteId}` | replaces the text of a public note, whoever wrote it | EditRecords |
+| `GET` | `/payments?from=YYYY-MM-DD` | payments since a date, one element per payment (several fund lines) | Finance |
+| `GET` | `/funds` | donation funds, active or not | Finance |
+| `GET` | `/persons/custom/{code}` | one person custom field for every person where it is filled | security of the field |
 | `GET` | `/lists/{id}` | options of a ChurchCRM list (classification, family role…) | valid key |
 | `POST` | `/events` | creates an event | Add Event |
 | `PATCH` | `/events/{id}` | updates an event | Add Event |
@@ -106,7 +109,7 @@ What the plugin can and cannot do:
 | Capability | Used | Detail |
 |---|---|---|
 | New HTTP routes | yes | only behind ChurchCRM's API key check; each write also checks the key account's permissions |
-| Database read | yes | persons, families, custom fields, lists, events, attendance |
+| Database read | yes | persons, families, custom fields, lists, events, attendance, payments and funds (Finance permission) |
 | Database write | yes | Propel models; custom field values with prepared SQL statements (values bound, column names taken from ChurchCRM's own field definitions) |
 | Outbound network calls | no | |
 | File system writes | no | |
