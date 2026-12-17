@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Behavior tests for GET /payments, GET /funds and GET /persons/custom/{code}.
+# Behavior tests for GET /payments, POST /payments, GET /funds and GET /persons/custom/{code}.
 #
 #   scripts/test-finance-routes.sh seed    # once: fictional accounts, fields, funds
 #   scripts/test-finance-routes.sh         # runs the scenarios
 #
 # Run it ONLY against a disposable ChurchCRM 7.8.0 test instance (for example
 # a local Docker one) with the custom-routes plugin enabled. It writes to the
-# database: "seed" adds records, a run replaces every payment.
+# database: "seed" adds records, a run replaces every payment, then creates some.
 #
 # Environment:
 #   CRM_URL      base URL of the instance, without a trailing slash
@@ -193,12 +193,166 @@ get "$FIN_KEY" '/payments?from=2026-12-01'
 ok 'a payment edited in ChurchCRM keeps its key (its ids change)' \
     '(.items[] | select(.key == "k1")) as $p | $p.id == 20 and $p.total == 120 and ([.items[].key] == ["k2", "k5", "k1"])'
 
+# --- POST /payments: create a payment once ---
+# Distinctive values, to prove they never reach an error or the log.
+PAY_COMMENT='zz-secret-comment-pay-52'
+PAY_AMOUNT='731.29'
+
+# post <key> <path> <json body>: sets STATUS and BODY.
+post() {
+    local out
+    out="$(curl -sS -m 40 -w '\n%{http_code}' -X POST -H "x-api-key: $1" -H 'Content-Type: application/json' --data "$3" "$CRM_URL/plugins/custom-routes$2")" || { echo "FAIL: curl error on POST $2"; exit 1; }
+    STATUS="${out##*$'\n'}"
+    BODY="${out%$'\n'*}"
+}
+# payload <externalId> [jq filter applied to the valid body]
+payload() {
+    jq -nc --arg e "$1" --arg c "$PAY_COMMENT" \
+        '{externalId: $e, date: "2026-12-03", familyId: 1, method: "BANKDRAFT", fundId: 1, amount: "'"$PAY_AMOUNT"'", comment: $c}'" ${2:-}"
+}
+# sqlval <query>: first column of the last row.
+sqlval() { sql <<<"$1" | tail -n 1; }
+rows_of() { sqlval "SELECT COUNT(*) FROM pledge_plg WHERE plg_GroupKey = 'ext|$1'"; }
+all_rows() { sqlval "SELECT COUNT(*) FROM pledge_plg"; }
+expect_eq() { # <description> <actual> <expected>
+    if [ "$2" = "$3" ]; then
+        PASSED=$((PASSED + 1))
+        echo "ok   $1"
+    else
+        STATUS='-'; BODY="expected '$3', got '$2'"; fail "$1"
+    fi
+}
+
+# Created once, then readable with the same key.
+post "$FIN_KEY" /payments "$(payload kl67-a1)"
+status_is 'POST /payments: 201 on creation' 201
+ok 'POST /payments: success, key ext|<externalId>, created true' '. == {success: true, key: "ext|kl67-a1", created: true}'
+get "$FIN_KEY" '/payments?from=2026-12-03'
+ok 'POST /payments: GET /payments returns one payment with the same key and the sent values' \
+    '[.items[] | select(.key == "ext|kl67-a1")] as $p | ($p | length) == 1 and $p[0].date == "2026-12-03" and $p[0].familyId == 1 and $p[0].method == "BANKDRAFT" and $p[0].total == '"$PAY_AMOUNT"' and $p[0].lines == [{id: $p[0].id, fundId: 1, amount: '"$PAY_AMOUNT"', comment: "'"$PAY_COMMENT"'"}]'
+expect_eq 'POST /payments: one row in the database' "$(rows_of kl67-a1)" 1
+
+# The same request again: the same payment, nothing new.
+post "$FIN_KEY" /payments "$(payload kl67-a1)"
+status_is 'POST /payments: the same request again answers 200' 200
+ok 'POST /payments: same key, created false' '. == {success: true, key: "ext|kl67-a1", created: false}'
+expect_eq 'POST /payments: still one row after the replay' "$(rows_of kl67-a1)" 1
+
+# Simultaneous requests with the same externalId.
+PAYTMP="$(mktemp -d)"
+trap 'rm -rf "$PAYTMP"' EXIT
+for i in 1 2 3 4; do
+    (curl -sS -m 40 -o /dev/null -w '%{http_code}' -X POST -H "x-api-key: $FIN_KEY" -H 'Content-Type: application/json' \
+        --data "$(payload kl67-race)" "$CRM_URL/plugins/custom-routes/payments" >"$PAYTMP/race$i") &
+done
+wait
+expect_eq 'POST /payments: four simultaneous requests create one payment' "$(rows_of kl67-race)" 1
+expect_eq 'POST /payments: simultaneous requests answer one 201 and three 200' \
+    "$(cat "$PAYTMP"/race? | tr -d '\n' | fold -w3 | sort | uniq -c | tr -s ' ' | tr '\n' ';')" ' 3 200; 1 201;'
+
+# The same externalId with a different content: 409, nothing changed.
+for change in '| .date = "2026-12-04"' '| .familyId = 2' '| .method = "CASH"' '| .fundId = 2' '| .amount = "731.30"' '| .comment = "other text"'; do
+    post "$FIN_KEY" /payments "$(payload kl67-a1 "$change")"
+    status_is "POST /payments: same externalId, different content ($change): 409" 409
+    ok "POST /payments: 409 body without a received value ($change)" \
+        '.success == false and ((tostring | contains("other text")) | not)'
+done
+expect_eq 'POST /payments: the 409 requests changed nothing' "$(rows_of kl67-a1)" 1
+get "$FIN_KEY" '/payments?from=2026-12-03'
+ok 'POST /payments: the stored payment keeps its first values after the 409 requests' \
+    '[.items[] | select(.key == "ext|kl67-a1")] as $p | $p[0].date == "2026-12-03" and $p[0].familyId == 1 and $p[0].method == "BANKDRAFT" and $p[0].total == '"$PAY_AMOUNT"' and $p[0].lines[0].fundId == 1'
+
+# No family; CHECK without a check number while ChurchCRM requires one.
+sql <<'SQL' || { echo "FAIL: cannot set bRequireCheckNumber"; exit 1; }
+DELETE FROM config_cfg WHERE cfg_name = 'bRequireCheckNumber';
+INSERT INTO config_cfg (cfg_name, cfg_value) VALUES ('bRequireCheckNumber', '1');
+SQL
+post "$FIN_KEY" /payments "$(payload kl67-nofamily '| .familyId = null | .method = "CHECK" | .comment = ("c" * 200)')"
+status_is 'POST /payments: familyId null and CHECK without a check number: 201' 201
+get "$FIN_KEY" '/payments?from=2026-12-03'
+ok 'POST /payments: the payment has no family and the CHECK method' \
+    '[.items[] | select(.key == "ext|kl67-nofamily")] as $p | ($p | length) == 1 and $p[0].familyId == null and $p[0].method == "CHECK"'
+expect_eq 'POST /payments: a 200-character comment is stored whole' \
+    "$(sqlval "SELECT CHAR_LENGTH(plg_comment) FROM pledge_plg WHERE plg_GroupKey = 'ext|kl67-nofamily'")" 200
+sql <<<"DELETE FROM config_cfg WHERE cfg_name = 'bRequireCheckNumber'" || { echo "FAIL: cannot reset bRequireCheckNumber"; exit 1; }
+
+# 422: the field is named, the received value is not echoed, nothing is written.
+BEFORE_ROWS="$(all_rows)"
+case422() { # <description> <field> <received value that must not come back> <jq filter on the valid body>
+    post "$FIN_KEY" /payments "$(payload kl67-bad "$4")"
+    status_is "POST /payments: $1: 422" 422
+    ok "POST /payments: $1: names $2 and not the received value" \
+        '.success == false and (.fields | has("'"$2"'")) and ((tostring | contains("'"$3"'")) | not)'
+}
+case422 'externalId absent' externalId '-' '| del(.externalId)'
+case422 'externalId with a forbidden character' externalId 'bad id!' '| .externalId = "bad id!"'
+case422 'externalId of 51 characters' externalId 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' '| .externalId = ("a" * 51)'
+case422 'externalId that is not a text' externalId '8675309' '| .externalId = 8675309'
+case422 'date absent' date '-' '| del(.date)'
+case422 'date that is not a date' date 'zz-bad-7' '| .date = "zz-bad-7"'
+case422 'date that does not exist' date '2026-02-30' '| .date = "2026-02-30"'
+case422 'method outside CASH, CHECK, BANKDRAFT' method 'CREDITCARD' '| .method = "CREDITCARD"'
+case422 'method in lowercase' method 'zz-bad-7' '| .method = "zz-bad-7"'
+case422 'unknown fund' fundId '987' '| .fundId = 987'
+case422 'fundId that is not an integer' fundId 'zz-bad-7' '| .fundId = "zz-bad-7"'
+case422 'unknown family' familyId '986' '| .familyId = 986'
+case422 'familyId that is not an integer' familyId 'zz-bad-7' '| .familyId = "zz-bad-7"'
+case422 'familyId absent' familyId '-' '| del(.familyId)'
+case422 'amount absent' amount '-' '| del(.amount)'
+case422 'amount that is a number, not a text' amount '12.5' '| .amount = 12.5'
+case422 'amount of zero' amount '0.00' '| .amount = "0.00"'
+case422 'amount above 999999.99' amount '7777777.77' '| .amount = "7777777.77"'
+case422 'amount with three decimals' amount '5.123' '| .amount = "5.123"'
+case422 'negative amount' amount '-5.00' '| .amount = "-5.00"'
+case422 'amount in exponent notation' amount '1e3' '| .amount = "1e3"'
+case422 'amount with a comma' amount '5,50' '| .amount = "5,50"'
+case422 'comment of 201 characters' comment 'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc' '| .comment = ("c" * 201)'
+case422 'comment that is not a text' comment '4242' '| .comment = 4242'
+case422 'unknown field' note 'zz-bad-7' '| .note = "zz-bad-7"'
+expect_eq 'POST /payments: refused requests wrote nothing' "$(all_rows)" "$BEFORE_ROWS"
+post "$FIN_KEY" /payments 'not json'
+status_is 'POST /payments: unreadable JSON: 400' 400
+
+# Boundary amounts are accepted.
+post "$FIN_KEY" /payments "$(payload kl67-min '| .amount = "0.01"')"
+status_is 'POST /payments: amount 0.01: 201' 201
+post "$FIN_KEY" /payments "$(payload kl67-max '| .amount = "999999.99"')"
+status_is 'POST /payments: amount 999999.99: 201' 201
+
+# Permission: checked before anything is read or written.
+BEFORE_ROWS="$(all_rows)"
+post "$NOFIN_KEY" /payments "$(payload kl67-nofin)"
+status_is 'POST /payments without the Finance permission: 403' 403
+post "$NOFIN_KEY" /payments '{}'
+status_is 'POST /payments without the Finance permission, invalid body: 403' 403
+expect_eq 'POST /payments: the refused requests wrote nothing' "$(all_rows)" "$BEFORE_ROWS"
+
+# Fiscal year of the payment date (iFYMonth 9: a fiscal year starts in September).
+sql <<<"DELETE FROM config_cfg WHERE cfg_name = 'iFYMonth'; INSERT INTO config_cfg (cfg_name, cfg_value) VALUES ('iFYMonth', '9')" || { echo "FAIL: cannot set iFYMonth"; exit 1; }
+post "$FIN_KEY" /payments "$(payload kl67-fy-after '| .date = "2026-10-15"')"
+post "$FIN_KEY" /payments "$(payload kl67-fy-before '| .date = "2026-06-15"')"
+expect_eq 'POST /payments: plg_FYID of a date after the fiscal year start' "$(sqlval "SELECT plg_FYID FROM pledge_plg WHERE plg_GroupKey = 'ext|kl67-fy-after'")" 31
+expect_eq 'POST /payments: plg_FYID of a date before the fiscal year start' "$(sqlval "SELECT plg_FYID FROM pledge_plg WHERE plg_GroupKey = 'ext|kl67-fy-before'")" 30
+sql <<<"DELETE FROM config_cfg WHERE cfg_name = 'iFYMonth'" || { echo "FAIL: cannot reset iFYMonth"; exit 1; }
+
+# The lock: when it cannot be taken within 10 seconds, 503 and nothing is created.
+LOCK_NAME="$(sqlval "SELECT SHA1('ext|kl67-locked')")"
+(sql <<<"SELECT GET_LOCK('$LOCK_NAME', 0); SELECT SLEEP(15)" >/dev/null) &
+sleep 2
+post "$FIN_KEY" /payments "$(payload kl67-locked)"
+status_is 'POST /payments: lock not obtained within 10 seconds: 503' 503
+ok 'POST /payments: 503 body without a received value' '.success == false and ((tostring | contains("'"$PAY_COMMENT"'")) | not)'
+wait
+expect_eq 'POST /payments: nothing created when the lock was not obtained' "$(rows_of kl67-locked)" 0
+post "$FIN_KEY" /payments "$(payload kl67-locked)"
+status_is 'POST /payments: the same request once the lock is free: 201' 201
+
 # --- No value in an error or in the log ---
 LOG="$(eval "$CRM_LOG" 2>/dev/null)"
 if [ -z "$LOG" ]; then
     STATUS='-'; BODY='CRM_LOG printed nothing'; fail 'the ChurchCRM log can be read'
 fi
-for secret in "$SECRET_COMMENT" "$SECRET_AMOUNT_A" "$SECRET_AMOUNT_B"; do
+for secret in "$SECRET_COMMENT" "$SECRET_AMOUNT_A" "$SECRET_AMOUNT_B" "$PAY_COMMENT" "$PAY_AMOUNT"; do
     if printf '%s' "$LOG" | grep -qF -- "$secret"; then
         STATUS='-'; BODY="the log contains a value: $secret"; fail 'no amount or comment in the log'
     fi
