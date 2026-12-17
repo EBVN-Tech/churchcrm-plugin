@@ -262,6 +262,26 @@ get "$FIN_KEY" '/payments?from=2026-12-03'
 ok 'POST /payments: the stored payment keeps its first values after the 409 requests' \
     '[.items[] | select(.key == "ext|kl67-a1")] as $p | $p[0].date == "2026-12-03" and $p[0].familyId == 1 and $p[0].method == "BANKDRAFT" and $p[0].total == '"$PAY_AMOUNT"' and $p[0].lines[0].fundId == 1'
 
+# externalIds that differ only by case are different keys, but ChurchCRM compares GroupKey
+# without case: the second one is refused (409), never answered as the first one.
+post "$FIN_KEY" /payments "$(payload kl67-EdgeAbc)"
+status_is 'POST /payments: externalId with capitals: 201' 201
+post "$FIN_KEY" /payments "$(payload kl67-edgeabc)"
+status_is 'POST /payments: same externalId in lowercase: 409, not the first payment returned as its own' 409
+expect_eq 'POST /payments: the lowercase externalId created no second row' "$(rows_of kl67-edgeabc)" 1
+expect_eq 'POST /payments: the stored key is the one first sent' \
+    "$(sqlval "SELECT plg_GroupKey = BINARY 'ext|kl67-EdgeAbc' FROM pledge_plg WHERE plg_GroupKey = 'ext|kl67-edgeabc'")" 1
+post "$FIN_KEY" /payments "$(payload kl67-EdgeAbc)"
+status_is 'POST /payments: the exact externalId still answers 200' 200
+for name in kl67-RaceCase kl67-racecase; do
+    (curl -sS -m 40 -o /dev/null -w '%{http_code}' -X POST -H "x-api-key: $FIN_KEY" -H 'Content-Type: application/json' \
+        --data "$(payload "$name")" "$CRM_URL/plugins/custom-routes/payments" >"$PAYTMP/case-$name") &
+done
+wait
+expect_eq 'POST /payments: simultaneous externalIds that differ by case create one payment' "$(rows_of kl67-racecase)" 1
+expect_eq 'POST /payments: simultaneous externalIds that differ by case answer one 201 and one 409' \
+    "$(cat "$PAYTMP"/case-* | tr -d '\n' | fold -w3 | sort | tr '\n' ' ')" '201 409 '
+
 # No family; CHECK without a check number while ChurchCRM requires one.
 sql <<'SQL' || { echo "FAIL: cannot set bRequireCheckNumber"; exit 1; }
 DELETE FROM config_cfg WHERE cfg_name = 'bRequireCheckNumber';
@@ -309,6 +329,9 @@ case422 'amount with a comma' amount '5,50' '| .amount = "5,50"'
 case422 'comment of 201 characters' comment 'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc' '| .comment = ("c" * 201)'
 case422 'comment that is not a text' comment '4242' '| .comment = 4242'
 case422 'unknown field' note 'zz-bad-7' '| .note = "zz-bad-7"'
+case422 'externalId with a trailing newline' externalId 'kl67-nl' '| .externalId = "kl67-nl\n"'
+case422 'amount with a trailing newline' amount '10.00' '| .amount = "10.00\n"'
+case422 'comment with a 4-byte character (emoji)' comment 'gift' '| .comment = "gift \ud83c\udf81"'
 expect_eq 'POST /payments: refused requests wrote nothing' "$(all_rows)" "$BEFORE_ROWS"
 post "$FIN_KEY" /payments 'not json'
 status_is 'POST /payments: unreadable JSON: 400' 400
