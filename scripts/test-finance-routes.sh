@@ -273,9 +273,11 @@ expect_eq 'POST /payments: the stored key is the one first sent' \
     "$(sqlval "SELECT plg_GroupKey = BINARY 'ext|kl67-EdgeAbc' FROM pledge_plg WHERE plg_GroupKey = 'ext|kl67-edgeabc'")" 1
 post "$FIN_KEY" /payments "$(payload kl67-EdgeAbc)"
 status_is 'POST /payments: the exact externalId still answers 200' 200
+i=0
 for name in kl67-RaceCase kl67-racecase; do
+    i=$((i + 1))
     (curl -sS -m 40 -o /dev/null -w '%{http_code}' -X POST -H "x-api-key: $FIN_KEY" -H 'Content-Type: application/json' \
-        --data "$(payload "$name")" "$CRM_URL/plugins/custom-routes/payments" >"$PAYTMP/case-$name") &
+        --data "$(payload "$name")" "$CRM_URL/plugins/custom-routes/payments" >"$PAYTMP/case-$i") &
 done
 wait
 expect_eq 'POST /payments: simultaneous externalIds that differ by case create one payment' "$(rows_of kl67-racecase)" 1

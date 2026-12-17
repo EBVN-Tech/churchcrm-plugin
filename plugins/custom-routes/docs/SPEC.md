@@ -182,7 +182,7 @@ checked before the body is read). Body (JSON object):
 | `method` | yes | `CASH`, `CHECK` or `BANKDRAFT` |
 | `fundId` | yes | ID of an existing donation fund (active or not) |
 | `amount` | yes | decimal **text** from `"0.01"` to `"999999.99"`, 2 decimals at most (a JSON number is refused: no rounding surprise) |
-| `comment` | no | text of 200 characters at most, default empty |
+| `comment` | no | text of 200 characters at most, default empty; no 4-byte character (emoji): ChurchCRM's column is 3-byte `utf8` |
 
 ```json
 { "externalId": "stmt-2026-12-0042", "date": "2026-12-03", "familyId": 3,
@@ -190,7 +190,13 @@ checked before the body is read). Body (JSON object):
 ```
 
 - The payment's GroupKey is `ext|<externalId>` (54 characters at most; the column holds 64).
-  `GET /payments` returns the payment under that `key`.
+  `GET /payments` returns the payment under that `key`. `externalId` and `amount` are matched
+  to the end of the text: a trailing line break is a `422`.
+- **Case.** ChurchCRM compares the GroupKey without case, so `Abc` and `abc` would be one payment
+  for ChurchCRM (it looks up and deletes payments by GroupKey). The route therefore treats them as
+  one key: the second spelling is a `409` (the stored key is not the one sent), never a `200` that
+  returns a payment under a key it does not have. The lock name is built from the lowercased key.
+  A calling application should keep one spelling per `externalId`.
 - Created: `201` and `{ "success": true, "key": "ext|<externalId>", "created": true }`.
 - The same request again: `200`, the same `key`, `created: false`, nothing new is written.
 - The same `externalId` with another date, family, method, fund, amount or comment: `409`, nothing
@@ -199,8 +205,8 @@ checked before the body is read). Body (JSON object):
   longer matches it.
 - `422` with the name of every invalid field in `fields` (never the received value) for: a missing or
   malformed `externalId`, `date`, `familyId` (an absent key is an error: send `null`), `method`,
-  `fundId` or `amount`; a fund or family that does not exist; a `comment` over 200 characters; an
-  unknown field. Everything is checked before the first write.
+  `fundId` or `amount`; a fund or family that does not exist; a `comment` over 200 characters or with an
+  emoji; an unknown field. Everything is checked before the first write.
 - `400` for a body that is not a JSON object.
 - One payment has exactly one fund line. A `CHECK` payment is accepted without a check number,
   even when ChurchCRM's `bRequireCheckNumber` setting is on: the route does not go through
@@ -440,7 +446,7 @@ Body: `{ "success": false, "error": "…", "fields": { "email": "invalid format"
 | `302` | Missing key: ChurchCRM redirects to its login page. The client does not follow redirects and treats this case as an authentication failure |
 | `403` | Missing permission, on the route or on a custom field |
 | `404` | Person or family not found |
-| `409` | `POST /payments`: the `externalId` already exists with another content |
+| `409` | `POST /payments`: the `externalId` already exists with another content, or with other capitals |
 | `422` | Validation, unknown field, no field sent |
 | `500` | Internal error (`"Internal error"`, details in the ChurchCRM log) |
 | `501` | `POST /payments`: this ChurchCRM version no longer has the method the route relies on (7.9.0) |

@@ -22,8 +22,8 @@ use Propel\Runtime\Propel;
  */
 class FinanceController
 {
-    private const EXTERNAL_ID_PATTERN = '/^[A-Za-z0-9_-]{1,50}$/';
-    private const AMOUNT_PATTERN = '/^[0-9]{1,6}(\.[0-9]{1,2})?$/';
+    private const EXTERNAL_ID_PATTERN = '/^[A-Za-z0-9_-]{1,50}$/D';
+    private const AMOUNT_PATTERN = '/^[0-9]{1,6}(\.[0-9]{1,2})?$/D';
     private const METHODS = ['CASH', 'CHECK', 'BANKDRAFT'];
     private const INSERT_METHOD = 'insertPledgeorPayment';
     private const KEY_PREFIX = 'ext|';
@@ -138,7 +138,8 @@ class FinanceController
 
         $groupKey = self::KEY_PREFIX . $payment['externalId'];
         $con = Propel::getWriteConnection(PledgeTableMap::DATABASE_NAME);
-        $lockName = sha1($groupKey);
+        // plg_GroupKey is compared without case: the lock must not depend on it either.
+        $lockName = sha1(strtolower($groupKey));
         if (!$this->acquireLock($con, $lockName)) {
             throw new HttpException(503, 'Payment creation busy, retry');
         }
@@ -149,7 +150,7 @@ class FinanceController
                 $existing = PledgeQuery::create()->filterByGroupKey($groupKey)->orderById()->find($con);
                 if (count($existing) > 0) {
                     $created = false;
-                    if (!$this->sameContent($existing->getArrayCopy(), $payment)) {
+                    if (!$this->sameContent($existing->getArrayCopy(), $payment, $groupKey)) {
                         throw new HttpException(409, 'externalId already used with another content');
                     }
                 } else {
@@ -199,8 +200,9 @@ class FinanceController
             $errors['amount'] = 'decimal text from 0.01 to 999999.99, 2 decimals at most';
         }
         $comment = $body['comment'] ?? '';
-        if (!is_string($comment) || mb_strlen($comment) > 200) {
-            $errors['comment'] = 'text of 200 characters at most';
+        // plg_comment is a 3-byte utf8 column: a 4-byte character (emoji) cannot be stored.
+        if (!is_string($comment) || mb_strlen($comment) > 200 || preg_match('/[\x{10000}-\x{10FFFF}]/u', $comment) === 1) {
+            $errors['comment'] = 'text of 200 characters at most, without emoji';
         }
         $fundId = $body['fundId'] ?? null;
         if (!is_int($fundId) || DonationFundQuery::create()->findPk($fundId) === null) {
@@ -250,12 +252,13 @@ class FinanceController
 
     /**
      * True when the stored rows are exactly the payment that was asked for:
-     * one row with the same date, family, method, fund, amount and comment.
+     * one row with the same GroupKey (to the letter: the database compares it
+     * without case), date, family, method, fund, amount and comment.
      *
      * @param array<\ChurchCRM\model\ChurchCRM\Pledge> $rows
      * @param array{externalId: string, date: string, familyId: int|null, method: string, fundId: int, amount: string, comment: string} $payment
      */
-    private function sameContent(array $rows, array $payment): bool
+    private function sameContent(array $rows, array $payment, string $groupKey): bool
     {
         if (count($rows) !== 1) {
             return false;
@@ -263,7 +266,8 @@ class FinanceController
         $row = $rows[0];
         $familyId = (int) $row->getFamId();
 
-        return (string) $row->getDate('Y-m-d') === $payment['date']
+        return (string) $row->getGroupKey() === $groupKey
+            && (string) $row->getDate('Y-m-d') === $payment['date']
             && ($familyId > 0 ? $familyId : null) === $payment['familyId']
             && $row->getMethod() === $payment['method']
             && (int) $row->getFundId() === $payment['fundId']
