@@ -25,6 +25,7 @@ class FinanceController
     private const EXTERNAL_ID_PATTERN = '/^[A-Za-z0-9_-]{1,50}$/';
     private const AMOUNT_PATTERN = '/^[0-9]{1,6}(\.[0-9]{1,2})?$/';
     private const METHODS = ['CASH', 'CHECK', 'BANKDRAFT'];
+    private const INSERT_METHOD = 'insertPledgeorPayment';
     private const KEY_PREFIX = 'ext|';
     private const LOCK_SECONDS = 10;
     private const FIELDS = ['externalId', 'date', 'familyId', 'method', 'fundId', 'amount', 'comment'];
@@ -130,7 +131,7 @@ class FinanceController
             throw new HttpException(400, 'JSON object body expected');
         }
         $payment = $this->validatePayment($body);
-        if (!method_exists(FinancialService::class, 'insertPledgeorPayment')) {
+        if (!self::canInsertPayment()) {
             // ChurchCRM 7.9.0 removes this method (see docs/SPEC.md).
             throw new HttpException(501, 'This ChurchCRM version is not supported by this route');
         }
@@ -223,6 +224,17 @@ class FinanceController
             'amount' => (string) $amount,
             'comment' => (string) $comment,
         ];
+    }
+
+    /**
+     * Reflection, not method_exists(): the method exists in the ChurchCRM version
+     * PHPStan analyses against, and not in a later one.
+     */
+    private static function canInsertPayment(): bool
+    {
+        $class = new \ReflectionClass(FinancialService::class);
+
+        return $class->hasMethod(self::INSERT_METHOD) && $class->getMethod(self::INSERT_METHOD)->isPublic();
     }
 
     /** Decimal text, 0.01 to 999999.99, 2 decimals at most, no sign, no exponent. */
