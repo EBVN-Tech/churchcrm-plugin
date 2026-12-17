@@ -4,7 +4,7 @@
 
 **ChurchCRM plugin: the custom routes the API does not provide.**
 
-Persons, families, custom fields, events and attendance, under
+Persons, families, custom fields, events, attendance and payments, under
 `/plugins/custom-routes/`, for an external application (intranet, sync tool).
 A route is added when a need arises.
 
@@ -68,6 +68,7 @@ Base: `/plugins/custom-routes`. Fields, responses and errors in detail: [`docs/S
 | `PATCH` | `/person/{id}/properties` | sets or removes "Do not contact" (email, SMS) | EditRecords |
 | `PATCH` | `/person/{id}/note/{noteId}` | replaces the text of a public note, whoever wrote it | EditRecords |
 | `GET` | `/payments?from=YYYY-MM-DD` | payments since a date, one element per payment (several fund lines) | Finance |
+| `POST` | `/payments` | creates a payment once per `externalId` (same request again: same payment, `409` if the content differs) | Finance |
 | `GET` | `/funds` | donation funds, active or not | Finance |
 | `GET` | `/persons/custom/{code}` | one person custom field for every person where it is filled | security of the field |
 | `GET` | `/lists/{id}` | options of a ChurchCRM list (classification, family role…) | valid key |
@@ -110,7 +111,7 @@ What the plugin can and cannot do:
 |---|---|---|
 | New HTTP routes | yes | only behind ChurchCRM's API key check; each write also checks the key account's permissions |
 | Database read | yes | persons, families, custom fields, lists, events, attendance, payments and funds (Finance permission) |
-| Database write | yes | Propel models; custom field values with prepared SQL statements (values bound, column names taken from ChurchCRM's own field definitions) |
+| Database write | yes | Propel models; custom field values with prepared SQL statements (values bound, column names taken from ChurchCRM's own field definitions); payments through ChurchCRM's `FinancialService`, serialized by a MySQL named lock |
 | Outbound network calls | no | |
 | File system writes | no | |
 | Shell, `eval`, `unserialize` | no | |
