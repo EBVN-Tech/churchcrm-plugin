@@ -119,10 +119,15 @@ $app->get('/custom-routes/families', function (Request $request, Response $respo
     return $respond($request, $response, fn () => $controller->list('family'));
 });
 
-// Read-only finance data (Finance permission): payments since a date, one element
-// per payment; donation funds.
+// Finance data (Finance permission): payments since a date, one element per payment;
+// donation funds.
 $app->get('/custom-routes/payments', function (Request $request, Response $response) use ($finance, $respond): Response {
     return $respond($request, $response, fn () => $finance->payments($request->getQueryParams()['from'] ?? null));
+});
+
+// Creates a payment once per externalId (same request again: same payment).
+$app->post('/custom-routes/payments', function (Request $request, Response $response) use ($finance, $respond): Response {
+    return $respond($request, $response, fn () => $finance->createPayment($request->getParsedBody()));
 });
 
 $app->get('/custom-routes/funds', function (Request $request, Response $response) use ($finance, $respond): Response {

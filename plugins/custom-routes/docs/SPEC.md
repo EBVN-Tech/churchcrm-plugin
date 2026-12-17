@@ -13,6 +13,8 @@ Writes go through the Propel models (`Person`, `Family`). Their
 the `person.created`, `person.updated`, `family.created`,
 `family.updated` hooks. The plugin never writes SQL into `person_per` or
 `family_fam`.
+Payments are written by ChurchCRM's own `FinancialService` (see `POST /payments`),
+never by SQL into `pledge_plg`.
 
 The calling application decides itself between creation and update:
 it keeps the ChurchCRM ID returned on creation. No known
@@ -33,7 +35,7 @@ guess a match (by email or by name).
 | `PATCH /person/{id}/custom`, `PATCH /family/{id}/custom` | EditRecords, plus the security of each field |
 | `PATCH /person/{id}/properties` | EditRecords |
 | `GET /lists/{id}` | none beyond a valid key |
-| `GET /payments`, `GET /funds` | Finance (`User::isFinanceEnabled()`) |
+| `GET /payments`, `POST /payments`, `GET /funds` | Finance (`User::isFinanceEnabled()`) |
 | `GET /persons/custom/{code}` | security of the field |
 | `GET /events/{id}/attendance` | none beyond a valid key |
 | `POST /events`, `PATCH /events/{id}`, `DELETE /events/{id}` | AddEvent |
@@ -90,6 +92,8 @@ characters from `A-Z a-z 0-9 _ -` (a UUID works).
 Retrying a `POST` after a network failure therefore does not create a duplicate. Known
 limit: two simultaneous `POST`s with the same `externalId` can create two
 records. The calling application sends its creations one at a time.
+`POST /payments` follows the same principle with a stronger guarantee: simultaneous
+requests with the same `externalId` create one payment (see its section).
 
 ## Routes
 
@@ -164,6 +168,55 @@ without the received value.
   `plg_plgID` changes on each edit, so `id` and the line `id` values must not be stored as
   identifiers. A caller that needs to find a payment again uses `key`. (Because the sort uses
   `id`, an edited payment can change place among payments of the same date.)
+
+### `POST /payments`
+
+Creates one payment, once per `externalId`. Needs the Finance permission (`403` otherwise,
+checked before the body is read). Body (JSON object):
+
+| Field | Required | Rule |
+|---|---|---|
+| `externalId` | yes | 1 to 50 characters from `A-Z a-z 0-9 _ -` |
+| `date` | yes | real `YYYY-MM-DD` date |
+| `familyId` | yes | ID of an existing family, or `null` for a payment without family |
+| `method` | yes | `CASH`, `CHECK` or `BANKDRAFT` |
+| `fundId` | yes | ID of an existing donation fund (active or not) |
+| `amount` | yes | decimal **text** from `"0.01"` to `"999999.99"`, 2 decimals at most (a JSON number is refused: no rounding surprise) |
+| `comment` | no | text of 200 characters at most, default empty |
+
+```json
+{ "externalId": "stmt-2026-12-0042", "date": "2026-12-03", "familyId": 3,
+  "method": "BANKDRAFT", "fundId": 1, "amount": "100.00", "comment": "donor:42" }
+```
+
+- The payment's GroupKey is `ext|<externalId>` (54 characters at most; the column holds 64).
+  `GET /payments` returns the payment under that `key`.
+- Created: `201` and `{ "success": true, "key": "ext|<externalId>", "created": true }`.
+- The same request again: `200`, the same `key`, `created: false`, nothing new is written.
+- The same `externalId` with another date, family, method, fund, amount or comment: `409`, nothing
+  changed. The same goes for a payment edited in ChurchCRM since its creation (for example split
+  over several funds): the stored payment is the reference, a replay of the original request no
+  longer matches it.
+- `422` with the name of every invalid field in `fields` (never the received value) for: a missing or
+  malformed `externalId`, `date`, `familyId` (an absent key is an error: send `null`), `method`,
+  `fundId` or `amount`; a fund or family that does not exist; a `comment` over 200 characters; an
+  unknown field. Everything is checked before the first write.
+- `400` for a body that is not a JSON object.
+- One payment has exactly one fund line. A `CHECK` payment is accepted without a check number,
+  even when ChurchCRM's `bRequireCheckNumber` setting is on: the route does not go through
+  `FinancialService::validateChecks()`. No deposit is attached (`plg_depID` is `NULL`).
+- `plg_FYID` is the fiscal year of the payment date (`FiscalYearUtils::getFiscalYearIdForDate()`,
+  so it follows `iFYMonth`).
+- **Concurrency.** ChurchCRM has no unique index on `plg_GroupKey`. The lookup and the creation run
+  under a MySQL named lock (`GET_LOCK`, name `sha1("ext|<externalId>")`, 10 seconds) and in one
+  transaction; the lock is always released. Two simultaneous requests with the same `externalId`
+  create one payment: one answers `201`, the other `200`. Lock not obtained within 10 seconds:
+  `503`, nothing created, retry the same request.
+- **ChurchCRM version.** The rows are written by `FinancialService::insertPledgeorPayment()` (public
+  in 7.8.0), as ChurchCRM's own payment editor does: history, `donation.received` hook. ChurchCRM
+  7.9.0 removes this method. When it is missing the route answers `501` with a message, and writes
+  nothing.
+- No amount, comment or other received value in an error message or in the log.
 
 ### `GET /funds`
 
@@ -387,9 +440,11 @@ Body: `{ "success": false, "error": "…", "fields": { "email": "invalid format"
 | `302` | Missing key: ChurchCRM redirects to its login page. The client does not follow redirects and treats this case as an authentication failure |
 | `403` | Missing permission, on the route or on a custom field |
 | `404` | Person or family not found |
+| `409` | `POST /payments`: the `externalId` already exists with another content |
 | `422` | Validation, unknown field, no field sent |
 | `500` | Internal error (`"Internal error"`, details in the ChurchCRM log) |
-| `503` | Plugin not configured (external ID field missing or duplicated) |
+| `501` | `POST /payments`: this ChurchCRM version no longer has the method the route relies on (7.9.0) |
+| `503` | Plugin not configured (external ID field missing or duplicated); `POST /payments`: lock not obtained within 10 seconds |
 
 An unknown JSON field gives `422`: a typo must not go through
 silently.
@@ -400,7 +455,7 @@ silently.
   only field names. Only exception: `GET …/custom`, which
   returns the values the account is allowed to read, `GET /persons/custom/{code}`, which
   returns one field for every person, and `GET /payments`, which returns amounts and
-  comments (Finance permission).
+  comments (Finance permission). `POST /payments` never echoes what it received.
 - The plugin's logs only contain the route, the method and the
   exception type with its file and line. Never a value nor the message
   of an exception (an SQL error may quote a value).
@@ -438,8 +493,8 @@ change the base URL in the calling application, then uninstall
 Syntax: `php -l` with PHP 8.4 (version required by ChurchCRM 7.8.0), for
 example with `docker run --rm -v "$PWD":/app -w /app php:8.4-cli php -l …`.
 
-Finance routes (`/payments`, `/funds`, `/persons/custom/{code}`): `scripts/test-finance-routes.sh`
-calls them with `curl`, one scenario per criterion, on a disposable ChurchCRM 7.8.0 instance
+Finance routes (`/payments` read and create, `/funds`, `/persons/custom/{code}`): `scripts/test-finance-routes.sh`
+calls them with `curl`, one scenario per criterion (including simultaneous requests and the lock), on a disposable ChurchCRM 7.8.0 instance
 with fictional data (see the header of the script for the environment; `seed` creates the
 accounts, fields and funds). It writes to the database: never run it on a real instance.
 
