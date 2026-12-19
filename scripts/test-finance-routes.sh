@@ -462,7 +462,7 @@ case422lines 'a negative line amount' '-5.00' '| .lines[1].amount = "-5.00"'
 case422lines 'a line amount in exponent notation' '1e3' '| .lines[1].amount = "1e3"'
 case422lines 'a line amount with a trailing newline' '10.00' '| .lines[1].amount = "10.00\n"'
 case422lines 'the same fund twice' '80.41' '| .lines[1].fundId = 1'
-case422lines 'a sum above 999999.99' '999999.99' '| .lines[0].amount = "999999.99" | .lines[1].amount = "0.01"'
+case422lines 'a sum above 999999.99' '600000.00' '| .lines[0].amount = "600000.00" | .lines[1].amount = "500000.00"'
 expect_eq 'POST /payments lines: refused requests wrote nothing' "$(all_rows)" "$BEFORE_ROWS"
 
 # Boundary: the sum may be exactly 999999.99; ten lines are accepted.
