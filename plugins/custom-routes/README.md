@@ -68,7 +68,7 @@ Base: `/plugins/custom-routes`. Fields, responses and errors in detail: [`docs/S
 | `PATCH` | `/person/{id}/properties` | sets or removes "Do not contact" (email, SMS) | EditRecords |
 | `PATCH` | `/person/{id}/note/{noteId}` | replaces the text of a public note, whoever wrote it | EditRecords |
 | `GET` | `/payments?from=YYYY-MM-DD` | payments since a date, one element per payment (several fund lines) | Finance |
-| `POST` | `/payments` | creates a payment once per `externalId` (same request again: same payment, `409` if the content differs) | Finance |
+| `POST` | `/payments` | creates a payment once per `externalId`, over one fund (`fundId`, `amount`) or 2 to 10 (`lines`) (same request again: same payment, `409` if the content differs) | Finance |
 | `GET` | `/funds` | donation funds, active or not | Finance |
 | `GET` | `/persons/custom/{code}` | one person custom field for every person where it is filled | security of the field |
 | `GET` | `/lists/{id}` | options of a ChurchCRM list (classification, family role…) | valid key |

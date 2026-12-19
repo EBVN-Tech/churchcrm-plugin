@@ -171,8 +171,8 @@ without the received value.
 
 ### `POST /payments`
 
-Creates one payment, once per `externalId`. Needs the Finance permission (`403` otherwise,
-checked before the body is read). Body (JSON object):
+Creates one payment, once per `externalId`, over one fund or over several (2 to 10). Needs the
+Finance permission (`403` otherwise, checked before the body is read). Body (JSON object):
 
 | Field | Required | Rule |
 |---|---|---|
@@ -180,14 +180,28 @@ checked before the body is read). Body (JSON object):
 | `date` | yes | real `YYYY-MM-DD` date |
 | `familyId` | yes | ID of an existing family, or `null` for a payment without family |
 | `method` | yes | `CASH`, `CHECK` or `BANKDRAFT` |
-| `fundId` | yes | ID of an existing donation fund (active or not) |
-| `amount` | yes | decimal **text** from `"0.01"` to `"999999.99"`, 2 decimals at most (a JSON number is refused: no rounding surprise) |
+| `fundId` | one fund form | ID of an existing donation fund (active or not) |
+| `amount` | one fund form | decimal **text** from `"0.01"` to `"999999.99"`, 2 decimals at most (a JSON number is refused: no rounding surprise) |
+| `lines` | several funds form | list of 2 to 10 objects `{ "fundId": integer, "amount": "text" }`, each with the rules of `fundId` and `amount` above, nothing else in an object, each fund at most once, the sum of the amounts at most `"999999.99"` |
 | `comment` | no | text of 200 characters at most, default empty; no 4-byte character (emoji): ChurchCRM's column is 3-byte `utf8` |
+
+Send `fundId` and `amount` (one fund) **or** `lines` (several funds), never both and never neither.
 
 ```json
 { "externalId": "stmt-2026-12-0042", "date": "2026-12-03", "familyId": 3,
   "method": "BANKDRAFT", "fundId": 1, "amount": "100.00", "comment": "donor:42" }
 ```
+
+```json
+{ "externalId": "stmt-2026-12-0043", "date": "2026-12-03", "familyId": 3,
+  "method": "BANKDRAFT", "comment": "donor:42",
+  "lines": [ { "fundId": 1, "amount": "80.00" }, { "fundId": 2, "amount": "40.00" } ] }
+```
+
+- **Several funds.** One ChurchCRM row per line, all under the same GroupKey `ext|<externalId>`, with
+  the same date, family, method and `comment` on every row. `GET /payments` returns the payment
+  under that `key` with one entry in `lines` per fund, at the amounts sent, sorted by fund. The
+  order of `lines` in the request does not matter. The one fund form is unchanged.
 
 - The payment's GroupKey is `ext|<externalId>` (54 characters at most; the column holds 64).
   `GET /payments` returns the payment under that `key`. `externalId` and `amount` are matched
@@ -199,16 +213,22 @@ checked before the body is read). Body (JSON object):
   A calling application should keep one spelling per `externalId`.
 - Created: `201` and `{ "success": true, "key": "ext|<externalId>", "created": true }`.
 - The same request again: `200`, the same `key`, `created: false`, nothing new is written.
-- The same `externalId` with another date, family, method, fund, amount or comment: `409`, nothing
-  changed. The same goes for a payment edited in ChurchCRM since its creation (for example split
-  over several funds): the stored payment is the reference, a replay of the original request no
-  longer matches it.
+- The same request again with the lines in another order is the same request: `200`, `created: false`.
+- The same `externalId` with another date, family, method, comment, fund, amount or number of lines:
+  `409`, nothing changed. This includes a payment created with one fund and replayed with `lines`
+  (or the other way round). The same goes for a payment edited in ChurchCRM since its creation: the
+  stored payment is the reference, a replay of the original request no longer matches it.
 - `422` with the name of every invalid field in `fields` (never the received value) for: a missing or
   malformed `externalId`, `date`, `familyId` (an absent key is an error: send `null`), `method`,
   `fundId` or `amount`; a fund or family that does not exist; a `comment` over 200 characters or with an
-  emoji; an unknown field. Everything is checked before the first write.
+  emoji; an unknown field. Everything is checked before the first write. The errors of `lines` are
+  reported under the single key `lines`, with a fixed message (never which element or value):
+  `lines` together with `fundId` or `amount`; neither `lines` nor `fundId` and `amount`; `lines` that
+  is not a list; fewer than 2 or more than 10 elements; an element that is not an object, has another
+  key, or has no valid `fundId` or `amount`; a fund that does not exist; the same fund twice; a sum
+  above `"999999.99"`.
 - `400` for a body that is not a JSON object.
-- One payment has exactly one fund line. A `CHECK` payment is accepted without a check number,
+- A `CHECK` payment is accepted without a check number,
   even when ChurchCRM's `bRequireCheckNumber` setting is on: the route does not go through
   `FinancialService::validateChecks()`. No deposit is attached (`plg_depID` is `NULL`).
 - `plg_FYID` is the fiscal year of the payment date (`FiscalYearUtils::getFiscalYearIdForDate()`,
@@ -219,7 +239,8 @@ checked before the body is read). Body (JSON object):
   create one payment: one answers `201`, the other `200`. Lock not obtained within 10 seconds:
   `503`, nothing created, retry the same request.
 - **ChurchCRM version.** The rows are written by `FinancialService::insertPledgeorPayment()` (public
-  in 7.8.0), as ChurchCRM's own payment editor does: history, `donation.received` hook. ChurchCRM
+  in 7.8.0), as ChurchCRM's own payment editor does: history, `donation.received` hook. It writes
+  one row per element of `FundSplit`, which is how the lines of one payment get the same GroupKey. ChurchCRM
   7.9.0 removes this method. When it is missing the route answers `501` with a message, and writes
   nothing.
 - No amount, comment or other received value in an error message or in the log.
