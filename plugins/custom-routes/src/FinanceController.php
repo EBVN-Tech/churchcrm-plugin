@@ -19,6 +19,9 @@ use Propel\Runtime\Propel;
  *
  * All need the Finance permission of the API key's account, as ChurchCRM's
  * own finance pages do. No amount or comment is ever logged or put in an error.
+ *
+ * @phpstan-type Line array{fundId: int, amount: string}
+ * @phpstan-type Payment array{externalId: string, date: string, familyId: int|null, method: string, lines: list<Line>, comment: string}
  */
 class FinanceController
 {
@@ -28,7 +31,11 @@ class FinanceController
     private const INSERT_METHOD = 'insertPledgeorPayment';
     private const KEY_PREFIX = 'ext|';
     private const LOCK_SECONDS = 10;
-    private const FIELDS = ['externalId', 'date', 'familyId', 'method', 'fundId', 'amount', 'comment'];
+    private const FIELDS = ['externalId', 'date', 'familyId', 'method', 'fundId', 'amount', 'lines', 'comment'];
+    private const LINE_KEYS = ['fundId', 'amount'];
+    private const MIN_LINES = 2;
+    private const MAX_LINES = 10;
+    private const MAX_TOTAL_CENTS = 99999999;
 
     /**
      * Payments dated $from or later, one element per payment (GroupKey).
@@ -114,7 +121,8 @@ class FinanceController
     /**
      * Creates one payment, once per externalId. The payment's GroupKey is
      * "ext|<externalId>": the same request again returns it with created=false,
-     * a different content under the same externalId is a 409.
+     * a different content under the same externalId is a 409. The payment has one
+     * fund line (fundId and amount) or 2 to 10 (lines), one ChurchCRM row per line.
      *
      * ChurchCRM has no unique index on the GroupKey, so the lookup and the
      * creation run under a MySQL named lock (GET_LOCK), which also serializes
@@ -170,9 +178,12 @@ class FinanceController
     }
 
     /**
+     * Both forms become one list of lines, sorted by fund: the single fund form
+     * (fundId and amount) is one line.
+     *
      * @param array<mixed> $body
      *
-     * @return array{externalId: string, date: string, familyId: int|null, method: string, fundId: int, amount: string, comment: string}
+     * @return Payment
      */
     private function validatePayment(array $body): array
     {
@@ -195,19 +206,12 @@ class FinanceController
         if (!is_string($method) || !in_array($method, self::METHODS, true)) {
             $errors['method'] = 'one of ' . implode(', ', self::METHODS);
         }
-        $amount = $body['amount'] ?? null;
-        if (!is_string($amount) || !self::isAmount($amount)) {
-            $errors['amount'] = 'decimal text from 0.01 to 999999.99, 2 decimals at most';
-        }
         $comment = $body['comment'] ?? '';
         // plg_comment is a 3-byte utf8 column: a 4-byte character (emoji) cannot be stored.
         if (!is_string($comment) || mb_strlen($comment) > 200 || preg_match('/[\x{10000}-\x{10FFFF}]/u', $comment) === 1) {
             $errors['comment'] = 'text of 200 characters at most, without emoji';
         }
-        $fundId = $body['fundId'] ?? null;
-        if (!is_int($fundId) || DonationFundQuery::create()->findPk($fundId) === null) {
-            $errors['fundId'] = 'existing fund ID expected';
-        }
+        $lines = $this->validateLines($body, $errors);
         // familyId must be present: an explicit null creates a payment without family.
         $familyId = $body['familyId'] ?? null;
         if (!array_key_exists('familyId', $body) || ($familyId !== null && (!is_int($familyId) || FamilyQuery::create()->findPk($familyId) === null))) {
@@ -222,10 +226,111 @@ class FinanceController
             'date' => (string) $date,
             'familyId' => $familyId === null ? null : (int) $familyId,
             'method' => (string) $method,
-            'fundId' => (int) $fundId,
-            'amount' => (string) $amount,
+            'lines' => $lines,
             'comment' => (string) $comment,
         ];
+    }
+
+    /**
+     * The fund lines of the body: "lines", or "fundId" and "amount" (one line),
+     * never both. Adds the invalid fields to $errors, with a fixed message.
+     *
+     * @param array<mixed> $body
+     * @param array<string, string> $errors
+     *
+     * @return list<Line> sorted by fund
+     */
+    private function validateLines(array $body, array &$errors): array
+    {
+        $hasLines = array_key_exists('lines', $body);
+        $hasSingle = array_key_exists('fundId', $body) || array_key_exists('amount', $body);
+        if ($hasLines && $hasSingle) {
+            $errors['lines'] = 'send either lines, or fundId and amount, not both';
+
+            return [];
+        }
+        if ($hasLines) {
+            return $this->validateLineList($body['lines'], $errors);
+        }
+
+        if (!$hasSingle) {
+            $errors['lines'] = 'send lines, or fundId and amount';
+        }
+        $line = ['fundId' => 0, 'amount' => ''];
+        $fundId = $body['fundId'] ?? null;
+        if (is_int($fundId) && DonationFundQuery::create()->findPk($fundId) !== null) {
+            $line['fundId'] = $fundId;
+        } else {
+            $errors['fundId'] = 'existing fund ID expected';
+        }
+        $amount = $body['amount'] ?? null;
+        if (is_string($amount) && self::isAmount($amount)) {
+            $line['amount'] = $amount;
+        } else {
+            $errors['amount'] = 'decimal text from 0.01 to 999999.99, 2 decimals at most';
+        }
+
+        return [$line];
+    }
+
+    /**
+     * @param mixed $raw the "lines" value, validated here
+     * @param array<string, string> $errors
+     *
+     * @return list<Line> sorted by fund
+     */
+    private function validateLineList($raw, array &$errors): array
+    {
+        if (!is_array($raw) || !array_is_list($raw) || count($raw) < self::MIN_LINES || count($raw) > self::MAX_LINES) {
+            $errors['lines'] = 'list of ' . self::MIN_LINES . ' to ' . self::MAX_LINES . ' lines expected';
+
+            return [];
+        }
+
+        $lines = [];
+        $totalCents = 0;
+        foreach ($raw as $item) {
+            $line = $this->validateLine($item);
+            if ($line === null) {
+                $errors['lines'] = 'each line must be an object with an existing fundId (integer) and an amount (decimal text from 0.01 to 999999.99), and nothing else';
+
+                return [];
+            }
+            $lines[] = $line;
+            $totalCents += self::cents($line['amount']);
+        }
+        if (count(array_unique(array_column($lines, 'fundId'))) !== count($lines)) {
+            $errors['lines'] = 'each fund at most once';
+
+            return [];
+        }
+        if ($totalCents > self::MAX_TOTAL_CENTS) {
+            $errors['lines'] = 'sum of the amounts of 999999.99 at most';
+
+            return [];
+        }
+        usort($lines, fn (array $a, array $b) => $a['fundId'] <=> $b['fundId']);
+
+        return $lines;
+    }
+
+    /**
+     * @param mixed $item one element of "lines"
+     *
+     * @return Line|null null when the element is not valid
+     */
+    private function validateLine($item): ?array
+    {
+        if (!is_array($item) || array_is_list($item) || array_diff(array_keys($item), self::LINE_KEYS) !== []) {
+            return null;
+        }
+        $fundId = $item['fundId'] ?? null;
+        $amount = $item['amount'] ?? null;
+        if (!is_int($fundId) || !is_string($amount) || !self::isAmount($amount) || DonationFundQuery::create()->findPk($fundId) === null) {
+            return null;
+        }
+
+        return ['fundId' => $fundId, 'amount' => $amount];
     }
 
     /**
@@ -251,36 +356,46 @@ class FinanceController
     }
 
     /**
-     * True when the stored rows are exactly the payment that was asked for:
-     * one row with the same GroupKey (to the letter: the database compares it
-     * without case), date, family, method, fund, amount and comment.
+     * True when the stored rows are exactly the payment that was asked for: as
+     * many rows as lines, the same fund and amount for each (in any order), and
+     * on every row the same GroupKey (to the letter: the database compares it
+     * without case), date, family, method and comment.
      *
      * @param array<\ChurchCRM\model\ChurchCRM\Pledge> $rows
-     * @param array{externalId: string, date: string, familyId: int|null, method: string, fundId: int, amount: string, comment: string} $payment
+     * @param Payment $payment
      */
     private function sameContent(array $rows, array $payment, string $groupKey): bool
     {
-        if (count($rows) !== 1) {
+        if (count($rows) !== count($payment['lines'])) {
             return false;
         }
-        $row = $rows[0];
-        $familyId = (int) $row->getFamId();
+        $stored = [];
+        foreach ($rows as $row) {
+            $familyId = (int) $row->getFamId();
+            if (
+                (string) $row->getGroupKey() !== $groupKey
+                || (string) $row->getDate('Y-m-d') !== $payment['date']
+                || ($familyId > 0 ? $familyId : null) !== $payment['familyId']
+                || $row->getMethod() !== $payment['method']
+                || (string) $row->getComment() !== $payment['comment']
+            ) {
+                return false;
+            }
+            $stored[] = [(int) $row->getFundId(), self::cents((string) $row->getAmount())];
+        }
+        sort($stored);
+        $asked = array_map(fn (array $line) => [$line['fundId'], self::cents($line['amount'])], $payment['lines']);
+        sort($asked);
 
-        return (string) $row->getGroupKey() === $groupKey
-            && (string) $row->getDate('Y-m-d') === $payment['date']
-            && ($familyId > 0 ? $familyId : null) === $payment['familyId']
-            && $row->getMethod() === $payment['method']
-            && (int) $row->getFundId() === $payment['fundId']
-            && self::cents((string) $row->getAmount()) === self::cents($payment['amount'])
-            && (string) $row->getComment() === $payment['comment'];
+        return $stored === $asked;
     }
 
     /**
      * Creates the rows through ChurchCRM's own service, as its payment editor does
-     * (history, DONATION_RECEIVED hook). It skips validateChecks(): a CHECK payment
-     * needs no check number.
+     * (history, DONATION_RECEIVED hook): one row per line, all under the same
+     * GroupKey. It skips validateChecks(): a CHECK payment needs no check number.
      *
-     * @param array{externalId: string, date: string, familyId: int|null, method: string, fundId: int, amount: string, comment: string} $payment
+     * @param Payment $payment
      */
     private function insertPayment(array $payment, string $groupKey): void
     {
@@ -291,11 +406,11 @@ class FinanceController
             'Date' => $payment['date'],
             'FYID' => FiscalYearUtils::getFiscalYearIdForDate($payment['date']),
             'DepositID' => null,
-            'FundSplit' => [(object) [
-                'FundID' => $payment['fundId'],
-                'Amount' => $payment['amount'],
+            'FundSplit' => array_map(fn (array $line) => (object) [
+                'FundID' => $line['fundId'],
+                'Amount' => $line['amount'],
                 'Comment' => $payment['comment'],
-            ]],
+            ], $payment['lines']),
         ];
         (new FinancialService())->insertPledgeorPayment($data, $groupKey);
     }

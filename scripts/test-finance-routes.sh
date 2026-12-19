@@ -84,6 +84,7 @@ BAD_FROM='not-a-date-xyz'
 seed_payments() {
     sql <<SQL
 DELETE FROM pledge_plg;
+DELETE FROM donationfund_fun WHERE fun_ID > 3;
 INSERT INTO pledge_plg (plg_plgID, plg_FamID, plg_FYID, plg_date, plg_amount, plg_method, plg_comment, plg_PledgeOrPayment, plg_fundID, plg_NonDeductible, plg_GroupKey) VALUES
  (10, 1,    36, '2026-12-03', $SECRET_AMOUNT_A, 'CASH',      '$SECRET_COMMENT', 'Payment', 1, 0, 'k1'),
  (11, 1,    36, '2026-12-03', $SECRET_AMOUNT_B, 'CASH',      'second line',     'Payment', 2, 0, 'k1'),
@@ -372,12 +373,123 @@ expect_eq 'POST /payments: nothing created when the lock was not obtained' "$(ro
 post "$FIN_KEY" /payments "$(payload kl67-locked)"
 status_is 'POST /payments: the same request once the lock is free: 201' 201
 
+# --- POST /payments with lines: one payment over several funds (KL-152) ---
+# Distinctive amounts, to prove they never reach an error or the log.
+LINE_A='80.41'
+LINE_B='39.59'
+LINES_TOTAL='120'
+# payload_lines <externalId> [jq filter applied to the valid body]: the lines form (no fundId, no amount).
+payload_lines() {
+    jq -nc --arg e "$1" --arg c "$PAY_COMMENT" \
+        '{externalId: $e, date: "2026-12-03", familyId: 1, method: "BANKDRAFT", lines: [{fundId: 1, amount: "'"$LINE_A"'"}, {fundId: 2, amount: "'"$LINE_B"'"}], comment: $c}'" ${2:-}"
+}
+
+# Created: one ChurchCRM row per line, same group key, date, family, method and comment.
+post "$FIN_KEY" /payments "$(payload_lines kl152-a1)"
+status_is 'POST /payments lines: 201 on creation' 201
+ok 'POST /payments lines: success, key ext|<externalId>, created true' '. == {success: true, key: "ext|kl152-a1", created: true}'
+expect_eq 'POST /payments lines: one row per line' "$(rows_of kl152-a1)" 2
+expect_eq 'POST /payments lines: every row has the same date, family, method and comment' \
+    "$(sqlval "SELECT COUNT(DISTINCT plg_date, plg_FamID, plg_method, plg_comment, plg_PledgeOrPayment) FROM pledge_plg WHERE plg_GroupKey = 'ext|kl152-a1'")" 1
+get "$FIN_KEY" '/payments?from=2026-12-03'
+ok 'POST /payments lines: GET /payments returns one payment under its key with one line per fund, at the sent amounts' \
+    '[.items[] | select(.key == "ext|kl152-a1")] as $p | ($p | length) == 1 and $p[0].date == "2026-12-03" and $p[0].familyId == 1 and $p[0].method == "BANKDRAFT" and $p[0].total == '"$LINES_TOTAL"' and ([$p[0].lines[] | {fundId, amount, comment}] == [{fundId: 1, amount: '"$LINE_A"', comment: "'"$PAY_COMMENT"'"}, {fundId: 2, amount: '"$LINE_B"', comment: "'"$PAY_COMMENT"'"}])'
+
+# Lines sent in the other order are stored by fund.
+post "$FIN_KEY" /payments "$(payload_lines kl152-order '| .lines |= reverse')"
+status_is 'POST /payments lines: lines in descending fund order: 201' 201
+get "$FIN_KEY" '/payments?from=2026-12-03'
+ok 'POST /payments lines: the lines are stored and returned in fund order' \
+    '[.items[] | select(.key == "ext|kl152-order")][0] | [.lines[].fundId] == [1, 2]'
+
+# The same request again, in any order: the same payment, nothing new.
+post "$FIN_KEY" /payments "$(payload_lines kl152-a1)"
+status_is 'POST /payments lines: the same request again answers 200' 200
+ok 'POST /payments lines: same key, created false' '. == {success: true, key: "ext|kl152-a1", created: false}'
+post "$FIN_KEY" /payments "$(payload_lines kl152-a1 '| .lines |= reverse')"
+status_is 'POST /payments lines: the same lines in another order answer 200' 200
+ok 'POST /payments lines: the same lines in another order: same key, created false' '. == {success: true, key: "ext|kl152-a1", created: false}'
+expect_eq 'POST /payments lines: still two rows after the replays' "$(rows_of kl152-a1)" 2
+
+# The same externalId with other lines: 409, nothing changed.
+for change in '| .lines[1].fundId = 3' '| .lines[0].amount = "80.42"' '| .lines += [{fundId: 3, amount: "1.00"}]' '| .comment = "other text"'; do
+    post "$FIN_KEY" /payments "$(payload_lines kl152-a1 "$change")"
+    status_is "POST /payments lines: same externalId, different lines ($change): 409" 409
+    ok "POST /payments lines: 409 body without a received value ($change)" \
+        '.success == false and ((tostring | contains("other text")) | not)'
+done
+post "$FIN_KEY" /payments "$(payload kl152-a1)"
+status_is 'POST /payments lines: a payment created with lines, replayed with one fund: 409' 409
+post "$FIN_KEY" /payments "$(payload_lines kl67-a1)"
+status_is 'POST /payments lines: a payment created with one fund, replayed with lines: 409' 409
+expect_eq 'POST /payments lines: the 409 requests changed nothing' "$(rows_of kl152-a1)-$(rows_of kl67-a1)" '2-1'
+get "$FIN_KEY" '/payments?from=2026-12-03'
+ok 'POST /payments lines: the stored payments keep their first lines after the 409 requests' \
+    '([.items[] | select(.key == "ext|kl152-a1")][0].lines | map({fundId, amount})) == [{fundId: 1, amount: '"$LINE_A"'}, {fundId: 2, amount: '"$LINE_B"'}] and ([.items[] | select(.key == "ext|kl67-a1")][0].lines | length) == 1'
+
+# 422: `lines` is named, the received value is not echoed, nothing is written.
+BEFORE_ROWS="$(all_rows)"
+case422lines() { # <description> <received value that must not come back> <jq filter on the valid body>
+    post "$FIN_KEY" /payments "$(payload_lines kl152-bad "$3")"
+    status_is "POST /payments lines: $1: 422" 422
+    ok "POST /payments lines: $1: names lines and not the received value" \
+        '.success == false and (.fields | has("lines")) and ((tostring | contains("'"$2"'")) | not)'
+}
+case422lines 'lines and fundId together' 'zz-needle-7' '| .fundId = 1'
+case422lines 'lines and amount together' '4.44' '| .amount = "4.44"'
+case422lines 'lines, fundId and amount together' '4.44' '| .fundId = 1 | .amount = "4.44"'
+post "$FIN_KEY" /payments "$(payload_lines kl152-bad '| del(.lines)')"
+status_is 'POST /payments lines: neither lines nor fundId and amount: 422' 422
+ok 'POST /payments lines: neither lines nor fundId and amount: names lines' '.success == false and (.fields | has("lines"))'
+case422lines 'lines that is a text' 'zz-bad-7' '| .lines = "zz-bad-7"'
+case422lines 'lines that is null' 'zz-needle-7' '| .lines = null'
+case422lines 'lines that is an object, not a list' 'zz-bad-7' '| .lines = {a: "zz-bad-7"}'
+case422lines 'lines that is empty' 'zz-needle-7' '| .lines = []'
+case422lines 'a single line' '80.41' '| .lines = [.lines[0]]'
+case422lines 'eleven lines' 'zz-needle-7' '| .lines = [range(11) | {fundId: 1, amount: "1.00"}]'
+case422lines 'a line that is a text' 'zz-bad-7' '| .lines[1] = "zz-bad-7"'
+case422lines 'a line that is a number' '5151' '| .lines[1] = 5151'
+case422lines 'a line that is a list' 'zz-bad-7' '| .lines[1] = ["zz-bad-7"]'
+case422lines 'a line with an unknown key' 'zz-bad-7' '| .lines[1].note = "zz-bad-7"'
+case422lines 'a line without fundId' 'zz-needle-7' '| del(.lines[1].fundId)'
+case422lines 'a line without amount' 'zz-needle-7' '| del(.lines[1].amount)'
+case422lines 'a line fundId that is not an integer' 'zz-bad-7' '| .lines[1].fundId = "zz-bad-7"'
+case422lines 'a line with an unknown fund' '987' '| .lines[1].fundId = 987'
+case422lines 'a line amount that is a number, not a text' '12.5' '| .lines[1].amount = 12.5'
+case422lines 'a line amount of zero' '0.00' '| .lines[1].amount = "0.00"'
+case422lines 'a line amount with three decimals' '5.123' '| .lines[1].amount = "5.123"'
+case422lines 'a negative line amount' '-5.00' '| .lines[1].amount = "-5.00"'
+case422lines 'a line amount in exponent notation' '1e3' '| .lines[1].amount = "1e3"'
+case422lines 'a line amount with a trailing newline' '10.00' '| .lines[1].amount = "10.00\n"'
+case422lines 'the same fund twice' '80.41' '| .lines[1].fundId = 1'
+case422lines 'a sum above 999999.99' '600000.00' '| .lines[0].amount = "600000.00" | .lines[1].amount = "500000.00"'
+expect_eq 'POST /payments lines: refused requests wrote nothing' "$(all_rows)" "$BEFORE_ROWS"
+
+# Boundary: the sum may be exactly 999999.99; ten lines are accepted.
+post "$FIN_KEY" /payments "$(payload_lines kl152-max '| .lines[0].amount = "999999.98" | .lines[1].amount = "0.01"')"
+status_is 'POST /payments lines: a sum of 999999.99: 201' 201
+sql <<'SQL' || { echo "FAIL: cannot add funds 4 to 10"; exit 1; }
+INSERT INTO donationfund_fun (fun_ID, fun_Active, fun_Name, fun_Description, fun_Order)
+    VALUES (4, 'true', 'F4', '', 4), (5, 'true', 'F5', '', 5), (6, 'true', 'F6', '', 6), (7, 'true', 'F7', '', 7),
+           (8, 'true', 'F8', '', 8), (9, 'true', 'F9', '', 9), (10, 'true', 'F10', '', 10);
+SQL
+post "$FIN_KEY" /payments "$(payload_lines kl152-ten '| .lines = [range(1; 11) | {fundId: ., amount: "1.00"}]')"
+status_is 'POST /payments lines: ten lines over ten funds: 201' 201
+expect_eq 'POST /payments lines: ten rows' "$(rows_of kl152-ten)" 10
+sql <<<"DELETE FROM donationfund_fun WHERE fun_ID > 3" || { echo "FAIL: cannot remove funds 4 to 10"; exit 1; }
+
+# Permission: checked before anything is read or written.
+BEFORE_ROWS="$(all_rows)"
+post "$NOFIN_KEY" /payments "$(payload_lines kl152-nofin)"
+status_is 'POST /payments lines without the Finance permission: 403' 403
+expect_eq 'POST /payments lines: the refused request wrote nothing' "$(all_rows)" "$BEFORE_ROWS"
+
 # --- No value in an error or in the log ---
 LOG="$(eval "$CRM_LOG" 2>/dev/null)"
 if [ -z "$LOG" ]; then
     STATUS='-'; BODY='CRM_LOG printed nothing'; fail 'the ChurchCRM log can be read'
 fi
-for secret in "$SECRET_COMMENT" "$SECRET_AMOUNT_A" "$SECRET_AMOUNT_B" "$PAY_COMMENT" "$PAY_AMOUNT"; do
+for secret in "$SECRET_COMMENT" "$SECRET_AMOUNT_A" "$SECRET_AMOUNT_B" "$PAY_COMMENT" "$PAY_AMOUNT" "$LINE_A" "$LINE_B"; do
     if printf '%s' "$LOG" | grep -qF -- "$secret"; then
         STATUS='-'; BODY="the log contains a value: $secret"; fail 'no amount or comment in the log'
     fi
