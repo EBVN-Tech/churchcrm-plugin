@@ -1,7 +1,7 @@
 <?php
 
 // Checks each plugin's plugin.json: php scripts/check-plugins.php
-// Applies ChurchCRM 7.8.0's rules (PluginMetadata::isValid, PluginManager's
+// Applies ChurchCRM 7.9.0's rules (PluginMetadata::isValid, PluginManager's
 // PSR-4 autoloader) and the repository's (id = folder, releases).
 
 $root = dirname(__DIR__);
