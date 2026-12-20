@@ -1,0 +1,90 @@
+name: Deploy
+
+# Deploys a released plugin to the ChurchCRM server: called by the Release workflow when
+# release-please creates a release, or run by hand (Actions > Deploy > Run workflow) to
+# redeploy a tag, an older one included (rollback).
+#
+# What is deployed is the zip attached to the GitHub release, checked against the SHA-256 in
+# the release notes. The SSH key (secret DEPLOY_SSH_KEY) is bound on the server to
+# scripts/deploy-plugin.sh: it sends a tag, a SHA-256 and a zip, never a command.
+# The `production` environment holds the secrets and asks for a reviewer's approval.
+# GitHub runner only, and never on a pull request: forks cannot reach these secrets.
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to deploy (<id>-vX.Y.Z)
+        type: string
+        required: true
+
+# Never two deployments at once; one that has started is never interrupted.
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production
+    steps:
+      - name: Check the tag
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          [[ "$TAG" =~ ^[a-z0-9-]+-v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::invalid tag: $TAG"; exit 1; }
+
+      - name: Fetch the release zip and check its SHA-256
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/zip"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*.zip' --dir "$RUNNER_TEMP/zip"
+          zip="$(ls "$RUNNER_TEMP"/zip/*.zip)"
+          [ "$(echo "$zip" | wc -l)" = 1 ] || { echo "::error::expected one zip in the release"; exit 1; }
+          announced="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body | sed -n 's/^SHA-256: `\([0-9a-f]\{64\}\)`$/\1/p' | head -n 1)"
+          actual="$(sha256sum "$zip" | cut -d ' ' -f 1)"
+          [ -n "$announced" ] && [ "$announced" = "$actual" ] || { echo "::error::the zip does not match the SHA-256 of the release notes"; exit 1; }
+          echo "ZIP=$zip" >> "$GITHUB_ENV"
+          echo "SUM=$actual" >> "$GITHUB_ENV"
+
+      - name: Deploy
+        env:
+          TAG: ${{ inputs.tag }}
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          HOST: ${{ vars.DEPLOY_HOST }}
+          PORT: ${{ vars.DEPLOY_PORT }}
+          DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy && chmod 600 ~/.ssh/deploy
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          ssh -i ~/.ssh/deploy -p "$PORT" -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o ServerAliveInterval=30 \
+            "$DEPLOY_USER@$HOST" "$TAG $SUM" < "$ZIP"
+
+      - name: Check that ChurchCRM answers
+        env:
+          CRM_URL: ${{ vars.CRM_URL }}
+        run: |
+          for _ in 1 2 3 4 5 6; do
+            code="$(curl -s -o /dev/null -w '%{http_code}' "$CRM_URL/session/begin" || true)"
+            [ "$code" = 200 ] && { echo "ChurchCRM is up."; exit 0; }
+            sleep 10
+          done
+          echo "::error::ChurchCRM answers $code after the deployment"
+          exit 1
+
+      - name: Remove the key
+        if: always()
+        run: rm -f ~/.ssh/deploy
