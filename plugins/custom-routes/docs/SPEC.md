@@ -134,8 +134,9 @@ setting is empty).
 ### `GET /families`
 
 All families, sorted by name, with `memberCount` (excluding the excluded group):
-`id`, `name`, `address1`, `address2`, `zip`, `city`, `homePhone`, `email`,
-`active`, `memberCount`.
+`id`, `name`, `address1`, `address2`, `zip`, `city`, `homePhone`, `active`,
+`memberCount`. A family has no email: ChurchCRM 7.9.0 drops `fam_Email`, so
+the field is neither read nor written (a body that sends it gets a 422).
 
 ### `GET /payments?from=YYYY-MM-DD`
 
@@ -334,7 +335,6 @@ creation.
 | `address1`, `address2` | `fam_Address1`, `fam_Address2` | text, 255 max |
 | `city`, `state`, `zip`, `country` | `fam_City`… | text, 50 max |
 | `homePhone` | `fam_HomePhone` | text, 30 max |
-| `email` | `fam_Email` | valid email, 100 max |
 | `weddingDate` | `fam_WeddingDate` | `YYYY-MM-DD` or `null` |
 
 ### `PATCH /person/{id}/note/{noteId}`
