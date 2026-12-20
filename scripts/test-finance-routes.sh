@@ -6,7 +6,8 @@
 #
 # Run it ONLY against a disposable ChurchCRM 7.9.0 test instance (for example
 # a local Docker one) with the custom-routes plugin enabled. It writes to the
-# database: "seed" adds records, a run replaces every payment, then creates some.
+# database: "seed" adds records, a run replaces every payment (and drops the plugin's
+# payment link table, created again on first use), then creates some.
 #
 # The hook scenarios need the test-only probe plugin of tests/hook-probe/ (never
 # released, not under plugins/): copy that folder to plugins/community/hook-probe
@@ -91,6 +92,7 @@ BAD_FROM='not-a-date-xyz'
 seed_payments() {
     sql <<SQL
 DELETE FROM pledge_plg;
+DROP TABLE IF EXISTS custom_routes_payment_link;
 DELETE FROM donationfund_fun WHERE fun_ID > 3;
 INSERT INTO pledge_plg (plg_plgID, plg_FamID, plg_FYID, plg_date, plg_amount, plg_method, plg_comment, plg_PledgeOrPayment, plg_fundID, plg_NonDeductible, plg_GroupKey) VALUES
  (10, 1,    36, '2026-12-03', $SECRET_AMOUNT_A, 'CASH',      '$SECRET_COMMENT', 'Payment', 1, 0, 'k1'),
@@ -149,8 +151,8 @@ done
 # --- Payments ---
 get "$FIN_KEY" '/payments?from=2026-12-01'
 ok 'payments: one element per group key, sorted by date then id' '[.items[].key] == ["k2", "k1", "k5"]'
-ok 'payments: element shape (key, id, date, familyId, method, total, lines)' \
-    '.items[0] == {key: "k2", id: 12, date: "2026-12-01", familyId: null, method: "CHECK", total: 25, lines: [{id: 12, fundId: 1, amount: 25, comment: ""}]}'
+ok 'payments: element shape (key, id, date, familyId, method, total, lines, externalId)' \
+    '.items[0] == {key: "k2", id: 12, date: "2026-12-01", familyId: null, method: "CHECK", total: 25, lines: [{id: 12, fundId: 1, amount: 25, comment: ""}], externalId: null}'
 ok 'payments: key, id and fundId are present in every element and line' \
     'all(.items[]; has("key") and has("id") and (.lines | all(has("fundId") and has("id"))))'
 ok 'payments: a payment split over two funds is one element with two lines, total is their sum' \
