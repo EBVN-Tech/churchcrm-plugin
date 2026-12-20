@@ -11,6 +11,10 @@ permissions:
 jobs:
   release-please:
     runs-on: ubuntu-latest
+    # The tag of the plugin released by this run, empty when there is none (one plugin today:
+    # a second one needs its own output and its own deploy job).
+    outputs:
+      custom-routes-tag: ${{ steps.release.outputs['plugins/custom-routes--tag_name'] }}
     steps:
       - id: release
         uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
@@ -56,3 +60,14 @@ jobs:
             notes="$(gh release view "$tag" --json body --jq .body)"
             gh release edit "$tag" --notes "$(printf 'Zip: `%s-%s.zip`\nSHA-256: `%s`\nId: `%s`\n\n%s' "$id" "$version" "$sum" "$id" "$notes")"
           done
+
+  # Deploys the plugin just released, after the zip is attached to its release (deploy.yml).
+  deploy-custom-routes:
+    needs: release-please
+    if: needs.release-please.outputs.custom-routes-tag != ''
+    permissions:
+      contents: read
+    uses: ./.github/workflows/deploy.yml
+    with:
+      tag: ${{ needs.release-please.outputs.custom-routes-tag }}
+    secrets: inherit

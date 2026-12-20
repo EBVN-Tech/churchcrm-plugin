@@ -74,6 +74,35 @@ A plugin with no changes gets no release. To add a plugin: add an entry under `p
 in `release-please-config.json`, and its current version in the manifest
 (`scripts/check-plugins.php` rejects a forgotten plugin).
 
+## 🚢 Deployment
+
+Merging a release PR also deploys the plugin to the ChurchCRM server (`.github/workflows/deploy.yml`,
+called by the Release workflow). To redeploy a tag, an older one included (rollback): Actions →
+Deploy → Run workflow, with the tag (`<id>-vX.Y.Z`).
+
+The workflow downloads the release zip, checks it against the SHA-256 of the release notes, and
+streams it over SSH to `scripts/deploy-plugin.sh`. The SSH key can run nothing else: on the server
+it is bound to that script, which accepts only `<id>-vX.Y.Z <sha256>` plus the zip on standard
+input. The script checks the SHA-256, the manifest against the tag and the PHP syntax of every
+file, saves the current folder to `~/sauvegardes/plugins/` (last 10 kept), then replaces it.
+Settings live in ChurchCRM's database: a deployment does not touch them. The `production`
+environment holds the secrets and asks a reviewer to approve each run.
+
+Setup, once:
+
+1. On your computer: `ssh-keygen -t ed25519 -N '' -C github-deploy-plugins -f deploy_plugins`.
+2. On the server, copy `scripts/deploy-plugin.sh` to `~/bin/deploy-plugin.sh` (`chmod +x`), and add
+   to `~/.ssh/authorized_keys`, on one line:
+   `command="~/bin/deploy-plugin.sh",no-port-forwarding,no-X11-forwarding,no-agent-forwarding,no-pty`
+   followed by the content of `deploy_plugins.pub`.
+3. In GitHub, Settings → Environments → `production` (required reviewer: yourself): secrets
+   `DEPLOY_SSH_KEY` (content of `deploy_plugins`) and `DEPLOY_KNOWN_HOSTS` (output of
+   `ssh-keyscan -p <port> <host>`); variables `DEPLOY_HOST`, `DEPLOY_PORT`, `DEPLOY_USER` and
+   `CRM_URL` (the ChurchCRM address, for the check after the deployment). Then delete
+   `deploy_plugins` from your computer.
+4. A change to `scripts/deploy-plugin.sh` is never deployed by the workflow: copy it to the
+   server again by hand.
+
 ## 📦 Building a zip
 
 ```bash
