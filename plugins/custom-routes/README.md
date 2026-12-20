@@ -9,7 +9,7 @@ Persons, families, custom fields, events, attendance and payments, under
 A route is added when a need arises.
 
 ![Version](https://img.shields.io/static/v1?label=version&message=0.10.0&color=blue) <!-- x-release-please-version -->
-![ChurchCRM](https://img.shields.io/badge/ChurchCRM-%E2%89%A5%207.8.0-2a6db0)
+![ChurchCRM](https://img.shields.io/badge/ChurchCRM-%E2%89%A5%207.9.0-2a6db0)
 ![PHP](https://img.shields.io/badge/PHP-8.4-777bb4)
 [![Release](https://img.shields.io/github/v/release/EBVN-Tech/churchcrm-plugin?filter=custom-routes-*)](https://github.com/EBVN-Tech/churchcrm-plugin/releases?q=custom-routes)
 [![CI](https://github.com/EBVN-Tech/churchcrm-plugin/actions/workflows/ci.yml/badge.svg)](https://github.com/EBVN-Tech/churchcrm-plugin/actions/workflows/ci.yml)
@@ -67,8 +67,8 @@ Base: `/plugins/custom-routes`. Fields, responses and errors in detail: [`docs/S
 | `PATCH` | `/{person,family}/{id}/custom` | writes custom fields | EditRecords + security of each field |
 | `PATCH` | `/person/{id}/properties` | sets or removes "Do not contact" (email, SMS) | EditRecords |
 | `PATCH` | `/person/{id}/note/{noteId}` | replaces the text of a public note, whoever wrote it | EditRecords |
-| `GET` | `/payments?from=YYYY-MM-DD` | payments since a date, one element per payment (several fund lines) | Finance |
-| `POST` | `/payments` | creates a payment once per `externalId`, over one fund (`fundId`, `amount`) or 2 to 10 (`lines`) (same request again: same payment, `409` if the content differs) | Finance |
+| `GET` | `/payments?from=YYYY-MM-DD` | payments since a date, one element per payment (several fund lines), with the `externalId` the route was given | Finance |
+| `POST` | `/payments` | creates a payment once per `externalId`, over one fund (`fundId`, `amount`) or 2 to 10 (`lines`) (the response carries the key ChurchCRM generated; same request again: same payment, `409` if the content differs; a `CHECK` payment is refused when ChurchCRM requires a check number) | Finance |
 | `GET` | `/funds` | donation funds, active or not | Finance |
 | `GET` | `/persons/custom/{code}` | one person custom field for every person where it is filled | security of the field |
 | `GET` | `/lists/{id}` | options of a ChurchCRM list (classification, family role…) | valid key |
@@ -111,7 +111,7 @@ What the plugin can and cannot do:
 |---|---|---|
 | New HTTP routes | yes | only behind ChurchCRM's API key check; each write also checks the key account's permissions |
 | Database read | yes | persons, families, custom fields, lists, events, attendance, payments and funds (Finance permission) |
-| Database write | yes | Propel models; custom field values with prepared SQL statements (values bound, column names taken from ChurchCRM's own field definitions); payments through ChurchCRM's `FinancialService`, serialized by a MySQL named lock |
+| Database write | yes | Propel models; custom field values with prepared SQL statements (values bound, column names taken from ChurchCRM's own field definitions); payments through ChurchCRM's `PledgeWriter`, serialized by a MySQL named lock, and the link from each payment's `externalId` to its key in the plugin's own table `custom_routes_payment_link` (created on first use) |
 | Outbound network calls | no | |
 | File system writes | no | |
 | Shell, `eval`, `unserialize` | no | |

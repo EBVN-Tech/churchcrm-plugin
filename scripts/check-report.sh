@@ -25,7 +25,7 @@ echo "| \`plugin.json\` against ChurchCRM's rules | $(status $?) |"
 
 phpstan_out="$(php -d memory_limit=1G "$tools/phpstan.phar" analyse --no-progress --error-format=raw 2>/dev/null)"
 phpstan_rc=$?
-echo "| PHPStan level 6, against ChurchCRM 7.8.0 | $(status $phpstan_rc) |"
+echo "| PHPStan level 6, against ChurchCRM 7.9.0 | $(status $phpstan_rc) |"
 
 for dir in plugins/*/; do
     id="$(basename "$dir")"

@@ -4,7 +4,7 @@
 
 **ChurchCRM plugins, one folder per plugin.**
 
-![ChurchCRM](https://img.shields.io/badge/ChurchCRM-%E2%89%A5%207.8.0-2a6db0)
+![ChurchCRM](https://img.shields.io/badge/ChurchCRM-%E2%89%A5%207.9.0-2a6db0)
 ![PHP](https://img.shields.io/badge/PHP-8.4-777bb4)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![Buy me a coffee](https://img.shields.io/badge/Buy%20me%20a%20coffee-lideke-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/lideke)
@@ -90,7 +90,7 @@ For each plugin, CI checks:
 - PHP 8.4 syntax (`php -l`);
 - the `plugin.json` (`scripts/check-plugins.php`): fields required by ChurchCRM, id equal
   to the folder name, `mainClass` and `routesFile` present, release-please entries;
-- the code with PHPStan (level 6), against the ChurchCRM 7.8.0 code: unknown class,
+- the code with PHPStan (level 6), against the ChurchCRM 7.9.0 code: unknown class,
   missing import, wrong call;
 - ChurchCRM's `plugin-scan.php`, the review scan for community plugins: manifest, file
   types, dangerous functions, outbound hosts, file writes;

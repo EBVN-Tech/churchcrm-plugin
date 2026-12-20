@@ -51,7 +51,7 @@ can agree on the approach before you write the code.
 ### Setup
 
 You need Git, PHP 8.4 (or Docker), `zip`, `unzip`, `rsync` and `curl`, plus a ChurchCRM
-7.8.0+ **test** instance for behavior tests. Never test write routes on a production
+7.9.0+ **test** instance for behavior tests. Never test write routes on a production
 instance: they create, change and delete real records.
 
 ```bash
@@ -102,7 +102,7 @@ Run them before pushing:
 scripts/check-report.sh /tmp/tools
 ```
 
-It runs PHP syntax, the `plugin.json` checks, PHPStan level 6 against ChurchCRM 7.8.0,
+It runs PHP syntax, the `plugin.json` checks, PHPStan level 6 against ChurchCRM 7.9.0,
 ChurchCRM's `plugin-scan.php` and the zip build. CI runs the same checks on your pull
 request; all must pass.
 
