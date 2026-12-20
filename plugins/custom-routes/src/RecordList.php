@@ -93,7 +93,6 @@ class RecordList
                 'zip' => $family->getZip(),
                 'city' => $family->getCity(),
                 'homePhone' => $family->getHomePhone(),
-                'email' => $family->getEmail(),
                 'active' => $family->getDateDeactivated() === null,
                 'memberCount' => $counts[$id] ?? 0,
             ];

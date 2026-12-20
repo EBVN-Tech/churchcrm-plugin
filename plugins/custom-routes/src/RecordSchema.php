@@ -60,7 +60,6 @@ class RecordSchema
         'zip'         => ['setZip', 'text', 50, false],
         'country'     => ['setCountry', 'text', 50, false],
         'homePhone'   => ['setHomePhone', 'text', 30, false],
-        'email'       => ['setEmail', 'email', 100, false],
         'weddingDate' => ['setWeddingdate', 'date', null, false],
     ];
 
