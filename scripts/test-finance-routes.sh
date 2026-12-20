@@ -4,9 +4,15 @@
 #   scripts/test-finance-routes.sh seed    # once: fictional accounts, fields, funds
 #   scripts/test-finance-routes.sh         # runs the scenarios
 #
-# Run it ONLY against a disposable ChurchCRM 7.8.0 test instance (for example
+# Run it ONLY against a disposable ChurchCRM 7.9.0 test instance (for example
 # a local Docker one) with the custom-routes plugin enabled. It writes to the
 # database: "seed" adds records, a run replaces every payment, then creates some.
+#
+# The hook scenarios need the test-only probe plugin of tests/hook-probe/ (never
+# released, not under plugins/): copy that folder to plugins/community/hook-probe
+# of the test instance. "seed" enables it (config plugin.hook-probe.enabled).
+# For every donation.received and gift.recorded call it writes one line to the
+# ChurchCRM log: "HOOKPROBE <hook name> <payment group key>", no amount.
 #
 # Environment:
 #   CRM_URL      base URL of the instance, without a trailing slash
@@ -53,6 +59,7 @@ INSERT INTO donationfund_fun (fun_ID, fun_Active, fun_Name, fun_Description, fun
     VALUES (2, 'true', 'Missions', '', 2), (3, 'false', 'Archive', '', 3);
 INSERT INTO config_cfg (cfg_name, cfg_value) VALUES
     ('plugin.custom-routes.enabled', '1'),
+    ('plugin.hook-probe.enabled', '1'),
     ('plugin.custom-routes.excludedGroupName', 'Technical accounts'),
     ('plugin.custom-routes.personExternalIdField', 'ext-id'),
     ('plugin.custom-routes.familyExternalIdField', 'ext-id')
@@ -194,10 +201,11 @@ get "$FIN_KEY" '/payments?from=2026-12-01'
 ok 'a payment edited in ChurchCRM keeps its key (its ids change)' \
     '(.items[] | select(.key == "k1")) as $p | $p.id == 20 and $p.total == 120 and ([.items[].key] == ["k2", "k5", "k1"])'
 
-# --- POST /payments: create a payment once ---
+# --- POST /payments: create a payment once (ChurchCRM 7.9.0: the key is ChurchCRM's) ---
 # Distinctive values, to prove they never reach an error or the log.
 PAY_COMMENT='zz-secret-comment-pay-52'
 PAY_AMOUNT='731.29'
+CHECK_MESSAGE='Must specify non-zero check number'
 
 # post <key> <path> <json body>: sets STATUS and BODY.
 post() {
@@ -213,8 +221,21 @@ payload() {
 }
 # sqlval <query>: first column of the last row.
 sqlval() { sql <<<"$1" | tail -n 1; }
-rows_of() { sqlval "SELECT COUNT(*) FROM pledge_plg WHERE plg_GroupKey = 'ext|$1'"; }
+# The plugin's link table: externalId (no case) to the key ChurchCRM generated.
+link_key() { sqlval "SELECT group_key FROM custom_routes_payment_link WHERE external_id = '$1'"; }
+links_of() { sqlval "SELECT COUNT(*) FROM custom_routes_payment_link WHERE external_id = '$1'"; }
+all_links() { sqlval "SELECT COUNT(*) FROM custom_routes_payment_link"; }
+# rows_of <externalId>: ChurchCRM rows under the key linked to that externalId (0 without a link).
+rows_of() {
+    local key
+    key="$(link_key "$1")"
+    if [ -z "$key" ]; then echo 0; else sqlval "SELECT COUNT(*) FROM pledge_plg WHERE plg_GroupKey = BINARY '$key'"; fi
+}
 all_rows() { sqlval "SELECT COUNT(*) FROM pledge_plg"; }
+last_row_key() { sqlval "SELECT plg_GroupKey FROM pledge_plg ORDER BY plg_plgID DESC LIMIT 1"; }
+# Hook probe lines in the ChurchCRM log.
+probe_total() { eval "$CRM_LOG" 2>/dev/null | grep -cF 'HOOKPROBE '; }
+probe_count() { eval "$CRM_LOG" 2>/dev/null | grep -cF "HOOKPROBE $1 $2 "; }
 expect_eq() { # <description> <actual> <expected>
     if [ "$2" = "$3" ]; then
         PASSED=$((PASSED + 1))
@@ -224,20 +245,32 @@ expect_eq() { # <description> <actual> <expected>
     fi
 }
 
-# Created once, then readable with the same key.
+# Created once: the response carries the key ChurchCRM generated, never ext|<externalId>.
+PROBE_BEFORE="$(probe_total)"
 post "$FIN_KEY" /payments "$(payload kl67-a1)"
 status_is 'POST /payments: 201 on creation' 201
-ok 'POST /payments: success, key ext|<externalId>, created true' '. == {success: true, key: "ext|kl67-a1", created: true}'
-get "$FIN_KEY" '/payments?from=2026-12-03'
-ok 'POST /payments: GET /payments returns one payment with the same key and the sent values' \
-    '[.items[] | select(.key == "ext|kl67-a1")] as $p | ($p | length) == 1 and $p[0].date == "2026-12-03" and $p[0].familyId == 1 and $p[0].method == "BANKDRAFT" and $p[0].total == '"$PAY_AMOUNT"' and $p[0].lines == [{id: $p[0].id, fundId: 1, amount: '"$PAY_AMOUNT"', comment: "'"$PAY_COMMENT"'"}]'
+KEY_A1="$(printf '%s' "$BODY" | jq -r '.key')"
+ok 'POST /payments: success, created true and a ChurchCRM key (method|n|family|fund|date), not ext|<externalId>' \
+    'keys == ["created", "key", "success"] and .success == true and .created == true and (.key | test("^draft\\|[0-9]+\\|1\\|1\\|2026-12-03$"))'
+expect_eq 'POST /payments: the key is the plg_GroupKey written in the database' "$(last_row_key)" "$KEY_A1"
 expect_eq 'POST /payments: one row in the database' "$(rows_of kl67-a1)" 1
+expect_eq 'POST /payments: the link table holds the externalId and that key' "$(link_key kl67-a1)" "$KEY_A1"
+expect_eq 'POST /payments: one link row' "$(links_of kl67-a1)" 1
+get "$FIN_KEY" '/payments?from=2026-12-03'
+ok 'POST /payments: GET /payments returns one payment under the same key, with the sent values' \
+    '[.items[] | select(.key == "'"$KEY_A1"'")] as $p | ($p | length) == 1 and $p[0].date == "2026-12-03" and $p[0].familyId == 1 and $p[0].method == "BANKDRAFT" and $p[0].total == '"$PAY_AMOUNT"' and $p[0].lines == [{id: $p[0].id, fundId: 1, amount: '"$PAY_AMOUNT"', comment: "'"$PAY_COMMENT"'"}]'
+ok 'GET /payments: the payment created by the route carries its externalId' \
+    '[.items[] | select(.key == "'"$KEY_A1"'")][0].externalId == "kl67-a1"'
+ok 'GET /payments: a payment inserted outside the plugin has externalId null' \
+    'all(.items[] | select(.key == "k2" or .key == "k5"); has("externalId") and .externalId == null)'
 
-# The same request again: the same payment, nothing new.
+# The same request again: the same payment and key, nothing new.
+BEFORE_ROWS="$(all_rows)"
 post "$FIN_KEY" /payments "$(payload kl67-a1)"
 status_is 'POST /payments: the same request again answers 200' 200
-ok 'POST /payments: same key, created false' '. == {success: true, key: "ext|kl67-a1", created: false}'
-expect_eq 'POST /payments: still one row after the replay' "$(rows_of kl67-a1)" 1
+ok 'POST /payments: same key, created false' '. == {success: true, key: "'"$KEY_A1"'", created: false}'
+expect_eq 'POST /payments: still one row and one group after the replay' "$(all_rows)-$(rows_of kl67-a1)" "$BEFORE_ROWS-1"
+expect_eq 'POST /payments: still one link row after the replay' "$(links_of kl67-a1)" 1
 
 # Simultaneous requests with the same externalId.
 PAYTMP="$(mktemp -d)"
@@ -248,30 +281,41 @@ for i in 1 2 3 4; do
 done
 wait
 expect_eq 'POST /payments: four simultaneous requests create one payment' "$(rows_of kl67-race)" 1
+expect_eq 'POST /payments: four simultaneous requests create one link' "$(links_of kl67-race)" 1
 expect_eq 'POST /payments: simultaneous requests answer one 201 and three 200' \
     "$(cat "$PAYTMP"/race? | tr -d '\n' | fold -w3 | sort | uniq -c | tr -s ' ' | tr '\n' ';')" ' 3 200; 1 201;'
 
-# The same externalId with a different content: 409, nothing changed.
+# The same externalId with a different content: 409, nothing written.
+BEFORE_ROWS="$(all_rows)"
+BEFORE_LINKS="$(all_links)"
 for change in '| .date = "2026-12-04"' '| .familyId = 2' '| .method = "CASH"' '| .fundId = 2' '| .amount = "731.30"' '| .comment = "other text"'; do
     post "$FIN_KEY" /payments "$(payload kl67-a1 "$change")"
     status_is "POST /payments: same externalId, different content ($change): 409" 409
     ok "POST /payments: 409 body without a received value ($change)" \
         '.success == false and ((tostring | contains("other text")) | not)'
 done
-expect_eq 'POST /payments: the 409 requests changed nothing' "$(rows_of kl67-a1)" 1
+expect_eq 'POST /payments: the 409 requests wrote no row and no link' "$(all_rows)-$(all_links)" "$BEFORE_ROWS-$BEFORE_LINKS"
 get "$FIN_KEY" '/payments?from=2026-12-03'
 ok 'POST /payments: the stored payment keeps its first values after the 409 requests' \
-    '[.items[] | select(.key == "ext|kl67-a1")] as $p | $p[0].date == "2026-12-03" and $p[0].familyId == 1 and $p[0].method == "BANKDRAFT" and $p[0].total == '"$PAY_AMOUNT"' and $p[0].lines[0].fundId == 1'
+    '[.items[] | select(.key == "'"$KEY_A1"'")] as $p | $p[0].date == "2026-12-03" and $p[0].familyId == 1 and $p[0].method == "BANKDRAFT" and $p[0].total == '"$PAY_AMOUNT"' and $p[0].lines[0].fundId == 1'
 
-# externalIds that differ only by case are different keys, but ChurchCRM compares GroupKey
-# without case: the second one is refused (409), never answered as the first one.
+# Hooks: one creation fired donation.received once (one line) and gift.recorded once, with the
+# returned key; the replays and the 409 requests above fired none.
+expect_eq 'hooks: the hook probe is installed (see the header of this script)' "$([ "$(probe_total)" -gt "$PROBE_BEFORE" ] && echo yes || echo no)" yes
+expect_eq 'hooks: donation.received once for the created payment, with the returned key' "$(probe_count donation.received "$KEY_A1")" 1
+expect_eq 'hooks: gift.recorded once for the created payment, with the returned key' "$(probe_count gift.recorded "$KEY_A1")" 1
+
+# externalIds that differ only by case are the same link: the second one is refused (409),
+# never answered as the first one.
 post "$FIN_KEY" /payments "$(payload kl67-EdgeAbc)"
 status_is 'POST /payments: externalId with capitals: 201' 201
 post "$FIN_KEY" /payments "$(payload kl67-edgeabc)"
 status_is 'POST /payments: same externalId in lowercase: 409, not the first payment returned as its own' 409
 expect_eq 'POST /payments: the lowercase externalId created no second row' "$(rows_of kl67-edgeabc)" 1
-expect_eq 'POST /payments: the stored key is the one first sent' \
-    "$(sqlval "SELECT plg_GroupKey = BINARY 'ext|kl67-EdgeAbc' FROM pledge_plg WHERE plg_GroupKey = 'ext|kl67-edgeabc'")" 1
+expect_eq 'POST /payments: the lowercase externalId created no second link' \
+    "$(sqlval "SELECT COUNT(*) FROM custom_routes_payment_link WHERE LOWER(external_id) = 'kl67-edgeabc'")" 1
+expect_eq 'POST /payments: the stored externalId is the one first sent' \
+    "$(sqlval "SELECT external_id = BINARY 'kl67-EdgeAbc' FROM custom_routes_payment_link WHERE external_id = 'kl67-edgeabc'")" 1
 post "$FIN_KEY" /payments "$(payload kl67-EdgeAbc)"
 status_is 'POST /payments: the exact externalId still answers 200' 200
 i=0
@@ -282,21 +326,50 @@ for name in kl67-RaceCase kl67-racecase; do
 done
 wait
 expect_eq 'POST /payments: simultaneous externalIds that differ by case create one payment' "$(rows_of kl67-racecase)" 1
+expect_eq 'POST /payments: simultaneous externalIds that differ by case create one link' \
+    "$(sqlval "SELECT COUNT(*) FROM custom_routes_payment_link WHERE LOWER(external_id) = 'kl67-racecase'")" 1
 expect_eq 'POST /payments: simultaneous externalIds that differ by case answer one 201 and one 409' \
     "$(cat "$PAYTMP"/case-* | tr -d '\n' | fold -w3 | sort | tr '\n' ' ')" '201 409 '
 
-# No family; CHECK without a check number while ChurchCRM requires one.
+# A payment deleted in ChurchCRM after its creation: the same request is a 409, never a second payment.
+post "$FIN_KEY" /payments "$(payload kl193-deleted)"
+status_is 'POST /payments: payment to be deleted: 201' 201
+KEY_DEL="$(printf '%s' "$BODY" | jq -r '.key')"
+sql <<<"DELETE FROM pledge_plg WHERE plg_GroupKey = BINARY '$KEY_DEL'" || { echo "FAIL: cannot delete the payment"; exit 1; }
+BEFORE_ROWS="$(all_rows)"
+post "$FIN_KEY" /payments "$(payload kl193-deleted)"
+status_is 'POST /payments: the same request after the payment was deleted in ChurchCRM: 409' 409
+expect_eq 'POST /payments: no new row after the deletion' "$(all_rows)" "$BEFORE_ROWS"
+expect_eq 'POST /payments: the link row is kept after the deletion' "$(links_of kl193-deleted)" 1
+
+# CHECK without a check number: ChurchCRM's bRequireCheckNumber decides. The route has no
+# check number field, so with the setting on the request is refused (422, field checkNumber)
+# and nothing is written, no hook fired; with it off the same payment is created.
 sql <<'SQL' || { echo "FAIL: cannot set bRequireCheckNumber"; exit 1; }
 DELETE FROM config_cfg WHERE cfg_name = 'bRequireCheckNumber';
 INSERT INTO config_cfg (cfg_name, cfg_value) VALUES ('bRequireCheckNumber', '1');
 SQL
+BEFORE_ROWS="$(all_rows)"
+BEFORE_LINKS="$(all_links)"
+PROBE_BEFORE="$(probe_total)"
 post "$FIN_KEY" /payments "$(payload kl67-nofamily '| .familyId = null | .method = "CHECK" | .comment = ("c" * 200)')"
-status_is 'POST /payments: familyId null and CHECK without a check number: 201' 201
+status_is 'POST /payments: CHECK without a check number while ChurchCRM requires one: 422' 422
+ok 'POST /payments: 422 names checkNumber with the fixed message, nothing else' \
+    '. == {success: false, error: "Invalid data", fields: {checkNumber: "check number required by this ChurchCRM for a CHECK payment"}}'
+ok 'POST /payments: the 422 holds neither the ChurchCRM text nor a received value' \
+    '(tostring | contains("'"$CHECK_MESSAGE"'") or contains("'"$PAY_AMOUNT"'") or contains("cccccccccc")) | not'
+expect_eq 'POST /payments: the CHECK refusal wrote no row and no link' "$(all_rows)-$(all_links)" "$BEFORE_ROWS-$BEFORE_LINKS"
+expect_eq 'hooks: a refusal (422) fires no hook' "$(probe_total)" "$PROBE_BEFORE"
+sql <<'SQL' || { echo "FAIL: cannot set bRequireCheckNumber"; exit 1; }
+UPDATE config_cfg SET cfg_value = '0' WHERE cfg_name = 'bRequireCheckNumber';
+SQL
+post "$FIN_KEY" /payments "$(payload kl67-nofamily '| .familyId = null | .method = "CHECK" | .comment = ("c" * 200)')"
+status_is 'POST /payments: the same CHECK payment with bRequireCheckNumber off: 201' 201
 get "$FIN_KEY" '/payments?from=2026-12-03'
 ok 'POST /payments: the payment has no family and the CHECK method' \
-    '[.items[] | select(.key == "ext|kl67-nofamily")] as $p | ($p | length) == 1 and $p[0].familyId == null and $p[0].method == "CHECK"'
+    '[.items[] | select(.externalId == "kl67-nofamily")] as $p | ($p | length) == 1 and $p[0].familyId == null and $p[0].method == "CHECK"'
 expect_eq 'POST /payments: a 200-character comment is stored whole' \
-    "$(sqlval "SELECT CHAR_LENGTH(plg_comment) FROM pledge_plg WHERE plg_GroupKey = 'ext|kl67-nofamily'")" 200
+    "$(sqlval "SELECT CHAR_LENGTH(plg_comment) FROM pledge_plg WHERE plg_GroupKey = BINARY '$(link_key kl67-nofamily)'")" 200
 sql <<<"DELETE FROM config_cfg WHERE cfg_name = 'bRequireCheckNumber'" || { echo "FAIL: cannot reset bRequireCheckNumber"; exit 1; }
 
 # 422: the field is named, the received value is not echoed, nothing is written.
@@ -357,19 +430,19 @@ expect_eq 'POST /payments: the refused requests wrote nothing' "$(all_rows)" "$B
 sql <<<"DELETE FROM config_cfg WHERE cfg_name = 'iFYMonth'; INSERT INTO config_cfg (cfg_name, cfg_value) VALUES ('iFYMonth', '9')" || { echo "FAIL: cannot set iFYMonth"; exit 1; }
 post "$FIN_KEY" /payments "$(payload kl67-fy-after '| .date = "2026-10-15"')"
 post "$FIN_KEY" /payments "$(payload kl67-fy-before '| .date = "2026-06-15"')"
-expect_eq 'POST /payments: plg_FYID of a date after the fiscal year start' "$(sqlval "SELECT plg_FYID FROM pledge_plg WHERE plg_GroupKey = 'ext|kl67-fy-after'")" 31
-expect_eq 'POST /payments: plg_FYID of a date before the fiscal year start' "$(sqlval "SELECT plg_FYID FROM pledge_plg WHERE plg_GroupKey = 'ext|kl67-fy-before'")" 30
+expect_eq 'POST /payments: plg_FYID of a date after the fiscal year start' "$(sqlval "SELECT plg_FYID FROM pledge_plg WHERE plg_GroupKey = BINARY '$(link_key kl67-fy-after)'")" 31
+expect_eq 'POST /payments: plg_FYID of a date before the fiscal year start' "$(sqlval "SELECT plg_FYID FROM pledge_plg WHERE plg_GroupKey = BINARY '$(link_key kl67-fy-before)'")" 30
 sql <<<"DELETE FROM config_cfg WHERE cfg_name = 'iFYMonth'" || { echo "FAIL: cannot reset iFYMonth"; exit 1; }
 
 # The lock: when it cannot be taken within 10 seconds, 503 and nothing is created.
-LOCK_NAME="$(sqlval "SELECT SHA1('ext|kl67-locked')")"
+LOCK_NAME="$(sqlval "SELECT SHA1(LOWER('kl67-locked'))")"
 (sql <<<"SELECT GET_LOCK('$LOCK_NAME', 0); SELECT SLEEP(15)" >/dev/null) &
 sleep 2
 post "$FIN_KEY" /payments "$(payload kl67-locked)"
 status_is 'POST /payments: lock not obtained within 10 seconds: 503' 503
 ok 'POST /payments: 503 body without a received value' '.success == false and ((tostring | contains("'"$PAY_COMMENT"'")) | not)'
 wait
-expect_eq 'POST /payments: nothing created when the lock was not obtained' "$(rows_of kl67-locked)" 0
+expect_eq 'POST /payments: nothing created when the lock was not obtained' "$(rows_of kl67-locked)-$(links_of kl67-locked)" 0-0
 post "$FIN_KEY" /payments "$(payload kl67-locked)"
 status_is 'POST /payments: the same request once the lock is free: 201' 201
 
@@ -384,34 +457,43 @@ payload_lines() {
         '{externalId: $e, date: "2026-12-03", familyId: 1, method: "BANKDRAFT", lines: [{fundId: 1, amount: "'"$LINE_A"'"}, {fundId: 2, amount: "'"$LINE_B"'"}], comment: $c}'" ${2:-}"
 }
 
-# Created: one ChurchCRM row per line, same group key, date, family, method and comment.
+# Created: one ChurchCRM row per line, one group key, same date, family, method and comment.
 post "$FIN_KEY" /payments "$(payload_lines kl152-a1)"
 status_is 'POST /payments lines: 201 on creation' 201
-ok 'POST /payments lines: success, key ext|<externalId>, created true' '. == {success: true, key: "ext|kl152-a1", created: true}'
+KEY_L1="$(printf '%s' "$BODY" | jq -r '.key')"
+ok 'POST /payments lines: success, one ChurchCRM key, created true' \
+    'keys == ["created", "key", "success"] and .success == true and .created == true and (.key | test("^draft\\|[0-9]+\\|1\\|1\\|2026-12-03$"))'
 expect_eq 'POST /payments lines: one row per line' "$(rows_of kl152-a1)" 2
+expect_eq 'POST /payments lines: the two rows share one plg_GroupKey, the returned key' \
+    "$(sqlval "SELECT COUNT(DISTINCT plg_GroupKey) FROM pledge_plg WHERE plg_amount IN ($LINE_A, $LINE_B) AND plg_comment = '$PAY_COMMENT'")-$(link_key kl152-a1)" "1-$KEY_L1"
+expect_eq 'POST /payments lines: one link row for the payment' "$(links_of kl152-a1)" 1
 expect_eq 'POST /payments lines: every row has the same date, family, method and comment' \
-    "$(sqlval "SELECT COUNT(DISTINCT plg_date, plg_FamID, plg_method, plg_comment, plg_PledgeOrPayment) FROM pledge_plg WHERE plg_GroupKey = 'ext|kl152-a1'")" 1
+    "$(sqlval "SELECT COUNT(DISTINCT plg_date, plg_FamID, plg_method, plg_comment, plg_PledgeOrPayment) FROM pledge_plg WHERE plg_GroupKey = BINARY '$KEY_L1'")" 1
+expect_eq 'hooks: donation.received once per line and gift.recorded once, with the returned key' \
+    "$(probe_count donation.received "$KEY_L1")-$(probe_count gift.recorded "$KEY_L1")" '2-1'
 get "$FIN_KEY" '/payments?from=2026-12-03'
 ok 'POST /payments lines: GET /payments returns one payment under its key with one line per fund, at the sent amounts' \
-    '[.items[] | select(.key == "ext|kl152-a1")] as $p | ($p | length) == 1 and $p[0].date == "2026-12-03" and $p[0].familyId == 1 and $p[0].method == "BANKDRAFT" and $p[0].total == '"$LINES_TOTAL"' and ([$p[0].lines[] | {fundId, amount, comment}] == [{fundId: 1, amount: '"$LINE_A"', comment: "'"$PAY_COMMENT"'"}, {fundId: 2, amount: '"$LINE_B"', comment: "'"$PAY_COMMENT"'"}])'
+    '[.items[] | select(.key == "'"$KEY_L1"'")] as $p | ($p | length) == 1 and $p[0].date == "2026-12-03" and $p[0].familyId == 1 and $p[0].method == "BANKDRAFT" and $p[0].total == '"$LINES_TOTAL"' and ([$p[0].lines[] | {fundId, amount, comment}] == [{fundId: 1, amount: '"$LINE_A"', comment: "'"$PAY_COMMENT"'"}, {fundId: 2, amount: '"$LINE_B"', comment: "'"$PAY_COMMENT"'"}])'
 
 # Lines sent in the other order are stored by fund.
 post "$FIN_KEY" /payments "$(payload_lines kl152-order '| .lines |= reverse')"
 status_is 'POST /payments lines: lines in descending fund order: 201' 201
 get "$FIN_KEY" '/payments?from=2026-12-03'
 ok 'POST /payments lines: the lines are stored and returned in fund order' \
-    '[.items[] | select(.key == "ext|kl152-order")][0] | [.lines[].fundId] == [1, 2]'
+    '[.items[] | select(.externalId == "kl152-order")][0] | [.lines[].fundId] == [1, 2]'
 
 # The same request again, in any order: the same payment, nothing new.
 post "$FIN_KEY" /payments "$(payload_lines kl152-a1)"
 status_is 'POST /payments lines: the same request again answers 200' 200
-ok 'POST /payments lines: same key, created false' '. == {success: true, key: "ext|kl152-a1", created: false}'
+ok 'POST /payments lines: same key, created false' '. == {success: true, key: "'"$KEY_L1"'", created: false}'
 post "$FIN_KEY" /payments "$(payload_lines kl152-a1 '| .lines |= reverse')"
 status_is 'POST /payments lines: the same lines in another order answer 200' 200
-ok 'POST /payments lines: the same lines in another order: same key, created false' '. == {success: true, key: "ext|kl152-a1", created: false}'
-expect_eq 'POST /payments lines: still two rows after the replays' "$(rows_of kl152-a1)" 2
+ok 'POST /payments lines: the same lines in another order: same key, created false' '. == {success: true, key: "'"$KEY_L1"'", created: false}'
+expect_eq 'POST /payments lines: still two rows and one link after the replays' "$(rows_of kl152-a1)-$(links_of kl152-a1)" '2-1'
+expect_eq 'hooks: the replays fired no hook' "$(probe_count donation.received "$KEY_L1")-$(probe_count gift.recorded "$KEY_L1")" '2-1'
 
 # The same externalId with other lines: 409, nothing changed.
+BEFORE_LINKS_L="$(all_links)"
 for change in '| .lines[1].fundId = 3' '| .lines[0].amount = "80.42"' '| .lines += [{fundId: 3, amount: "1.00"}]' '| .comment = "other text"'; do
     post "$FIN_KEY" /payments "$(payload_lines kl152-a1 "$change")"
     status_is "POST /payments lines: same externalId, different lines ($change): 409" 409
@@ -422,10 +504,11 @@ post "$FIN_KEY" /payments "$(payload kl152-a1)"
 status_is 'POST /payments lines: a payment created with lines, replayed with one fund: 409' 409
 post "$FIN_KEY" /payments "$(payload_lines kl67-a1)"
 status_is 'POST /payments lines: a payment created with one fund, replayed with lines: 409' 409
-expect_eq 'POST /payments lines: the 409 requests changed nothing' "$(rows_of kl152-a1)-$(rows_of kl67-a1)" '2-1'
+expect_eq 'POST /payments lines: the 409 requests changed nothing' "$(rows_of kl152-a1)-$(rows_of kl67-a1)-$(all_links)" "2-1-$BEFORE_LINKS_L"
+expect_eq 'hooks: the 409 requests fired no hook' "$(probe_count donation.received "$KEY_L1")-$(probe_count gift.recorded "$KEY_L1")" '2-1'
 get "$FIN_KEY" '/payments?from=2026-12-03'
 ok 'POST /payments lines: the stored payments keep their first lines after the 409 requests' \
-    '([.items[] | select(.key == "ext|kl152-a1")][0].lines | map({fundId, amount})) == [{fundId: 1, amount: '"$LINE_A"'}, {fundId: 2, amount: '"$LINE_B"'}] and ([.items[] | select(.key == "ext|kl67-a1")][0].lines | length) == 1'
+    '([.items[] | select(.key == "'"$KEY_L1"'")][0].lines | map({fundId, amount})) == [{fundId: 1, amount: '"$LINE_A"'}, {fundId: 2, amount: '"$LINE_B"'}] and ([.items[] | select(.key == "'"$KEY_A1"'")][0].lines | length) == 1'
 
 # 422: `lines` is named, the received value is not echoed, nothing is written.
 BEFORE_ROWS="$(all_rows)"
@@ -484,12 +567,42 @@ post "$NOFIN_KEY" /payments "$(payload_lines kl152-nofin)"
 status_is 'POST /payments lines without the Finance permission: 403' 403
 expect_eq 'POST /payments lines: the refused request wrote nothing' "$(all_rows)" "$BEFORE_ROWS"
 
+# --- GET /payments: externalId of a payment created through ChurchCRM's own API is null ---
+curl -sS -m 40 -o /dev/null -X POST -H "x-api-key: $FIN_KEY" -H 'Content-Type: application/json' \
+    --data '{"type":"Payment","iMethod":"CASH","FamilyID":1,"Date":"2026-12-11","FundSplit":"[{\"FundID\":1,\"Amount\":\"12.50\",\"Comment\":\"\"}]"}' \
+    "$CRM_URL/api/payments/" || { echo "FAIL: curl error on POST /api/payments/"; exit 1; }
+KEY_API="$(last_row_key)"
+expect_eq "POST /api/payments: ChurchCRM's own API created a payment (outside the plugin)" "$(sqlval "SELECT COUNT(*) FROM pledge_plg WHERE plg_GroupKey = BINARY '$KEY_API'")" 1
+get "$FIN_KEY" '/payments?from=2026-12-11'
+ok 'GET /payments: a payment created by ChurchCRM API has externalId null' \
+    '[.items[] | select(.key == "'"$KEY_API"'")] as $p | ($p | length) == 1 and ($p[0] | has("externalId")) and $p[0].externalId == null'
+get "$FIN_KEY" '/payments?from=2026-12-01'
+ok 'GET /payments: every element has an externalId, a text for the route payments and null for the others' \
+    'all(.items[]; has("externalId") and (.externalId == null or (.externalId | type) == "string")) and ([.items[] | select(.externalId != null)] | length) >= 10'
+
+# --- The link table is created on first use, by GET /payments and by POST /payments ---
+table_exists() { sqlval "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'custom_routes_payment_link'"; }
+sql <<<"DROP TABLE custom_routes_payment_link" || { echo "FAIL: cannot drop the link table"; exit 1; }
+expect_eq 'link table: dropped in SQL while the plugin stays enabled' "$(table_exists)" 0
+get "$FIN_KEY" '/payments?from=2026-12-01'
+status_is 'link table: the first GET /payments answers 200' 200
+expect_eq 'link table: the first GET /payments created it, empty' "$(table_exists)-$(all_links)" '1-0'
+ok 'link table: GET /payments answers externalId null for every payment without a link' 'all(.items[]; .externalId == null)'
+sql <<<"DROP TABLE custom_routes_payment_link" || { echo "FAIL: cannot drop the link table"; exit 1; }
+post "$FIN_KEY" /payments "$(payload kl193-table)"
+status_is 'link table: the first POST /payments after a drop creates the payment: 201' 201
+expect_eq 'link table: the first POST /payments created it, with the link of the new payment' "$(table_exists)-$(all_links)-$(links_of kl193-table)" '1-1-1'
+get "$FIN_KEY" '/payments?from=2026-12-01'
+post "$FIN_KEY" /payments "$(payload kl193-table)"
+status_is 'link table: a second call replays the payment: 200' 200
+expect_eq 'link table: a second call does not recreate it (the link row stays)' "$(all_links)-$(links_of kl193-table)" '1-1'
+
 # --- No value in an error or in the log ---
 LOG="$(eval "$CRM_LOG" 2>/dev/null)"
 if [ -z "$LOG" ]; then
     STATUS='-'; BODY='CRM_LOG printed nothing'; fail 'the ChurchCRM log can be read'
 fi
-for secret in "$SECRET_COMMENT" "$SECRET_AMOUNT_A" "$SECRET_AMOUNT_B" "$PAY_COMMENT" "$PAY_AMOUNT" "$LINE_A" "$LINE_B"; do
+for secret in "$SECRET_COMMENT" "$SECRET_AMOUNT_A" "$SECRET_AMOUNT_B" "$PAY_COMMENT" "$PAY_AMOUNT" "$LINE_A" "$LINE_B" "$CHECK_MESSAGE" 'cccccccccc'; do
     if printf '%s' "$LOG" | grep -qF -- "$secret"; then
         STATUS='-'; BODY="the log contains a value: $secret"; fail 'no amount or comment in the log'
     fi

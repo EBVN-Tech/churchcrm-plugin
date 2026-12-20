@@ -1,0 +1,16 @@
+{
+    "id": "hook-probe",
+    "name": "Hook probe (tests only)",
+    "description": "Test-only plugin: writes one fixed line to the ChurchCRM log per donation.received and gift.recorded hook call. Never released.",
+    "version": "0.0.0",
+    "author": "EBVN Tech",
+    "authorUrl": "https://github.com/EBVN-Tech/churchcrm-plugin",
+    "type": "community",
+    "minimumCRMVersion": "7.9.0",
+    "mainClass": "ChurchCRM\\Plugins\\HookProbe\\HookProbePlugin",
+    "dependencies": [],
+    "settingsUrl": null,
+    "settings": [],
+    "menuItems": [],
+    "hooks": []
+}
