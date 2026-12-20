@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.10.0](https://github.com/EBVN-Tech/churchcrm-plugin/compare/custom-routes-v0.9.0...custom-routes-v0.10.0) (2026-12-20)
+
+
+### Features
+
+* **custom-routes:** create a payment once [KL-67] ([#24](https://github.com/EBVN-Tech/churchcrm-plugin/issues/24)) ([186b18b](https://github.com/EBVN-Tech/churchcrm-plugin/commit/186b18bb988b438f9641bb8df98e3014525273eb))
+* **custom-routes:** create a payment over several funds with lines [KL-152] ([#25](https://github.com/EBVN-Tech/churchcrm-plugin/issues/25)) ([a410633](https://github.com/EBVN-Tech/churchcrm-plugin/commit/a410633939d0be924a2e04f7a0ec486b6d93da9e))
+* **custom-routes:** read payments, funds and donor field [KL-40] ([#22](https://github.com/EBVN-Tech/churchcrm-plugin/issues/22)) ([841cb3c](https://github.com/EBVN-Tech/churchcrm-plugin/commit/841cb3cdab1628ffc561fc2bec9a1083715b438a))
+
+
+### Bug Fixes
+
+* **custom-routes:** stop reading and writing the family email ([#26](https://github.com/EBVN-Tech/churchcrm-plugin/issues/26)) ([27e9110](https://github.com/EBVN-Tech/churchcrm-plugin/commit/27e9110ab89ba9d0a5652214dc47b2af35a458bf))
+
 ## [0.9.0](https://github.com/EBVN-Tech/churchcrm-plugin/compare/custom-routes-v0.8.2...custom-routes-v0.9.0) (2026-10-30)
 
 
