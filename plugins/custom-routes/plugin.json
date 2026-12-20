@@ -6,7 +6,7 @@
     "author": "Deke Li, for EBVN Tech",
     "authorUrl": "https://github.com/EBVN-Tech/churchcrm-plugin",
     "type": "community",
-    "minimumCRMVersion": "7.8.0",
+    "minimumCRMVersion": "7.9.0",
     "mainClass": "ChurchCRM\\Plugins\\CustomRoutes\\CustomRoutesPlugin",
     "dependencies": [],
     "settingsUrl": null,

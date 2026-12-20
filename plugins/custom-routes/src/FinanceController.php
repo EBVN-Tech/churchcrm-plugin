@@ -3,11 +3,13 @@
 namespace ChurchCRM\Plugins\CustomRoutes;
 
 use ChurchCRM\Authentication\AuthenticationManager;
+use ChurchCRM\dto\PledgeGroupInput;
 use ChurchCRM\model\ChurchCRM\DonationFundQuery;
 use ChurchCRM\model\ChurchCRM\FamilyQuery;
 use ChurchCRM\model\ChurchCRM\Map\PledgeTableMap;
 use ChurchCRM\model\ChurchCRM\PledgeQuery;
 use ChurchCRM\Service\FinancialService;
+use ChurchCRM\Service\PledgeWriter;
 use ChurchCRM\Utils\FiscalYearUtils;
 use Propel\Runtime\ActiveQuery\Criteria;
 use Propel\Runtime\Connection\ConnectionInterface;
@@ -28,8 +30,6 @@ class FinanceController
     private const EXTERNAL_ID_PATTERN = '/^[A-Za-z0-9_-]{1,50}$/D';
     private const AMOUNT_PATTERN = '/^[0-9]{1,6}(\.[0-9]{1,2})?$/D';
     private const METHODS = ['CASH', 'CHECK', 'BANKDRAFT'];
-    private const INSERT_METHOD = 'insertPledgeorPayment';
-    private const KEY_PREFIX = 'ext|';
     private const LOCK_SECONDS = 10;
     private const FIELDS = ['externalId', 'date', 'familyId', 'method', 'fundId', 'amount', 'lines', 'comment'];
     private const LINE_KEYS = ['fundId', 'amount'];
@@ -42,8 +42,9 @@ class FinanceController
      *
      * A payment split over several funds has one row (plg_plgID) per fund in
      * ChurchCRM: they become the lines of one element. The GroupKey is the only
-     * stable identity: editing a payment deletes its rows and inserts them again
-     * under the same GroupKey, with new plg_plgID values.
+     * stable identity: editing a payment keeps its GroupKey (its row ids may change).
+     * externalId is the identifier the calling application gave when it created the
+     * payment through POST /payments (see PaymentLinks), null for any other payment.
      *
      * @param mixed $from query parameter, validated here
      *
@@ -55,6 +56,8 @@ class FinanceController
         if (!is_string($from) || !RecordSchema::isIsoDate($from)) {
             throw new HttpException(422, 'Invalid data', ['from' => 'YYYY-MM-DD date expected']);
         }
+        $con = Propel::getWriteConnection(PledgeTableMap::DATABASE_NAME);
+        PaymentLinks::ensureTable($con);
 
         $rows = PledgeQuery::create()
             ->filterByPledgeOrPayment('Payment')
@@ -88,8 +91,10 @@ class FinanceController
         }
 
         $items = array_values($items);
+        $externalIds = PaymentLinks::externalIdsByKey(array_column($items, 'key'), $con);
         foreach ($items as &$item) {
             $item['total'] = round($item['total'], 2);
+            $item['externalId'] = $externalIds[$item['key']] ?? null;
         }
         unset($item);
         usort($items, fn (array $a, array $b) => [$a['date'], $a['id']] <=> [$b['date'], $b['id']]);
@@ -119,14 +124,17 @@ class FinanceController
     }
 
     /**
-     * Creates one payment, once per externalId. The payment's GroupKey is
-     * "ext|<externalId>": the same request again returns it with created=false,
-     * a different content under the same externalId is a 409. The payment has one
-     * fund line (fundId and amount) or 2 to 10 (lines), one ChurchCRM row per line.
+     * Creates one payment, once per externalId. ChurchCRM generates the payment's
+     * GroupKey: it is returned as "key" and linked to the externalId in the plugin's
+     * own table (PaymentLinks). The same request again returns that key with
+     * created=false, a different content under the same externalId is a 409, also
+     * when the payment was deleted in ChurchCRM since. The payment has one fund line
+     * (fundId and amount) or 2 to 10 (lines), one ChurchCRM row per line.
      *
-     * ChurchCRM has no unique index on the GroupKey, so the lookup and the
-     * creation run under a MySQL named lock (GET_LOCK), which also serializes
-     * simultaneous requests.
+     * The lookup and the creation run under a MySQL named lock (GET_LOCK), which
+     * serializes simultaneous requests for one externalId, and the payment and its
+     * link are written in one transaction. ChurchCRM's hooks (donation.received,
+     * gift.recorded) fire after the commit, as ChurchCRM's own payment editor does.
      *
      * @param mixed $body parsed JSON body, validated here
      *
@@ -139,30 +147,34 @@ class FinanceController
             throw new HttpException(400, 'JSON object body expected');
         }
         $payment = $this->validatePayment($body);
-        if (!self::canInsertPayment()) {
-            // ChurchCRM 7.9.0 removes this method (see docs/SPEC.md).
-            throw new HttpException(501, 'This ChurchCRM version is not supported by this route');
-        }
+        $payload = $this->paymentPayload($payment);
+        $this->requireCheckNumberRule($payload);
 
-        $groupKey = self::KEY_PREFIX . $payment['externalId'];
         $con = Propel::getWriteConnection(PledgeTableMap::DATABASE_NAME);
-        // plg_GroupKey is compared without case: the lock must not depend on it either.
-        $lockName = sha1(strtolower($groupKey));
+        // Before any transaction: a DDL statement commits the open one.
+        PaymentLinks::ensureTable($con);
+        // The link table compares externalId without case: the lock must not depend on it either.
+        $lockName = sha1(strtolower($payment['externalId']));
         if (!$this->acquireLock($con, $lockName)) {
             throw new HttpException(503, 'Payment creation busy, retry');
         }
 
+        $writer = null;
         try {
             $con->beginTransaction();
             try {
-                $existing = PledgeQuery::create()->filterByGroupKey($groupKey)->orderById()->find($con);
-                if (count($existing) > 0) {
+                $link = PaymentLinks::find($payment['externalId'], $con);
+                if ($link !== null) {
+                    $key = $link['groupKey'];
                     $created = false;
-                    if (!$this->sameContent($existing->getArrayCopy(), $payment, $groupKey)) {
+                    $rows = PledgeQuery::create()->filterByGroupKey($key)->orderById()->find($con);
+                    if ($link['externalId'] !== $payment['externalId'] || !$this->sameContent($rows->getArrayCopy(), $payment)) {
                         throw new HttpException(409, 'externalId already used with another content');
                     }
                 } else {
-                    $this->insertPayment($payment, $groupKey);
+                    $writer = PledgeWriter::forCurrentUser();
+                    $key = $writer->create(PledgeGroupInput::fromPayload($payload));
+                    PaymentLinks::insert($payment['externalId'], $key, $con);
                     $created = true;
                 }
                 $con->commit();
@@ -173,8 +185,54 @@ class FinanceController
         } finally {
             $this->releaseLock($con, $lockName);
         }
+        // Only after the commit: a rolled back payment must announce nothing. The writer
+        // holds the hooks while a transaction is open, and nothing else releases them.
+        $writer?->releaseHooks();
 
-        return [$created ? 201 : 200, ['success' => true, 'key' => $groupKey, 'created' => $created]];
+        return [$created ? 201 : 200, ['success' => true, 'key' => $key, 'created' => $created]];
+    }
+
+    /**
+     * The payload ChurchCRM's own payment editor sends (FinancialService), without a
+     * check number or a deposit.
+     *
+     * @param Payment $payment
+     */
+    private function paymentPayload(array $payment): object
+    {
+        return (object) [
+            'type' => 'Payment',
+            'iMethod' => $payment['method'],
+            'FamilyID' => $payment['familyId'],
+            'Date' => $payment['date'],
+            'FYID' => FiscalYearUtils::getFiscalYearIdForDate($payment['date']),
+            'DepositID' => null,
+            'FundSplit' => array_map(fn (array $line) => (object) [
+                'FundID' => $line['fundId'],
+                'Amount' => $line['amount'],
+                'Comment' => $payment['comment'],
+            ], $payment['lines']),
+        ];
+    }
+
+    /**
+     * ChurchCRM's rule on check numbers (bRequireCheckNumber), as its own payment
+     * editor applies it. The route has no check number field: a CHECK payment is
+     * refused when the setting is on. Nothing from ChurchCRM's message goes out.
+     *
+     * @throws HttpException 422 on a CHECK payment the rule refuses, 403 if the
+     *                       Finance permission is refused here
+     */
+    private function requireCheckNumberRule(object $payload): void
+    {
+        try {
+            (new FinancialService())->validateChecks($payload);
+        } catch (\Throwable $e) {
+            if ($e->getCode() === 401) {
+                throw new HttpException(403, 'Finance permission required');
+            }
+            throw new HttpException(422, 'Invalid data', ['checkNumber' => 'check number required by this ChurchCRM for a CHECK payment']);
+        }
     }
 
     /**
@@ -333,17 +391,6 @@ class FinanceController
         return ['fundId' => $fundId, 'amount' => $amount];
     }
 
-    /**
-     * Reflection, not method_exists(): the method exists in the ChurchCRM version
-     * PHPStan analyses against, and not in a later one.
-     */
-    private static function canInsertPayment(): bool
-    {
-        $class = new \ReflectionClass(FinancialService::class);
-
-        return $class->hasMethod(self::INSERT_METHOD) && $class->getMethod(self::INSERT_METHOD)->isPublic();
-    }
-
     /** Decimal text, 0.01 to 999999.99, 2 decimals at most, no sign, no exponent. */
     private static function isAmount(string $value): bool
     {
@@ -357,14 +404,15 @@ class FinanceController
 
     /**
      * True when the stored rows are exactly the payment that was asked for: as
-     * many rows as lines, the same fund and amount for each (in any order), and
-     * on every row the same GroupKey (to the letter: the database compares it
-     * without case), date, family, method and comment.
+     * many rows as lines (so none when the payment was deleted in ChurchCRM), the
+     * same fund and amount for each (in any order), and on every row the same
+     * date, family, method and comment. The identity (externalId and key) is the
+     * link's, checked by the caller.
      *
      * @param array<\ChurchCRM\model\ChurchCRM\Pledge> $rows
      * @param Payment $payment
      */
-    private function sameContent(array $rows, array $payment, string $groupKey): bool
+    private function sameContent(array $rows, array $payment): bool
     {
         if (count($rows) !== count($payment['lines'])) {
             return false;
@@ -373,8 +421,7 @@ class FinanceController
         foreach ($rows as $row) {
             $familyId = (int) $row->getFamId();
             if (
-                (string) $row->getGroupKey() !== $groupKey
-                || (string) $row->getDate('Y-m-d') !== $payment['date']
+                (string) $row->getDate('Y-m-d') !== $payment['date']
                 || ($familyId > 0 ? $familyId : null) !== $payment['familyId']
                 || $row->getMethod() !== $payment['method']
                 || (string) $row->getComment() !== $payment['comment']
@@ -388,31 +435,6 @@ class FinanceController
         sort($asked);
 
         return $stored === $asked;
-    }
-
-    /**
-     * Creates the rows through ChurchCRM's own service, as its payment editor does
-     * (history, DONATION_RECEIVED hook): one row per line, all under the same
-     * GroupKey. It skips validateChecks(): a CHECK payment needs no check number.
-     *
-     * @param Payment $payment
-     */
-    private function insertPayment(array $payment, string $groupKey): void
-    {
-        $data = (object) [
-            'type' => 'Payment',
-            'iMethod' => $payment['method'],
-            'FamilyID' => $payment['familyId'],
-            'Date' => $payment['date'],
-            'FYID' => FiscalYearUtils::getFiscalYearIdForDate($payment['date']),
-            'DepositID' => null,
-            'FundSplit' => array_map(fn (array $line) => (object) [
-                'FundID' => $line['fundId'],
-                'Amount' => $line['amount'],
-                'Comment' => $payment['comment'],
-            ], $payment['lines']),
-        ];
-        (new FinancialService())->insertPledgeorPayment($data, $groupKey);
     }
 
     private function acquireLock(ConnectionInterface $con, string $name): bool
