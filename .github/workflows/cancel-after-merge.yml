@@ -1,0 +1,32 @@
+name: Cancel jobs after merge
+
+# A merged pull request no longer needs its checks: cancel the ones still running or waiting on its
+# branch. Only runs started by the pull request itself (pull_request event) are targeted, never this run.
+
+on:
+  pull_request:
+    types: [closed]
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  cancel:
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Cancel the runs of the branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+        run: |
+          for status in in_progress queued; do
+            gh run list --repo "$GITHUB_REPOSITORY" --branch "$BRANCH" --event pull_request --status "$status" \
+              --json databaseId --jq ".[].databaseId | select(. != $GITHUB_RUN_ID)" |
+              while read -r run; do
+                echo "Cancelling run $run ($status)"
+                gh run cancel "$run" --repo "$GITHUB_REPOSITORY" || true
+              done
+          done
