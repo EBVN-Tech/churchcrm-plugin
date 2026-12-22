@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.11.0](https://github.com/EBVN-Tech/churchcrm-plugin/compare/custom-routes-v0.10.0...custom-routes-v0.11.0) (2026-12-22)
+
+
+### ⚠ BREAKING CHANGES
+
+* **custom-routes:** create payments on ChurchCRM 7.9.0 with its generated key [KL-193] ([#30](https://github.com/EBVN-Tech/churchcrm-plugin/issues/30))
+
+### Features
+
+* **custom-routes:** create payments on ChurchCRM 7.9.0 with its generated key [KL-193] ([#30](https://github.com/EBVN-Tech/churchcrm-plugin/issues/30)) ([9d50bde](https://github.com/EBVN-Tech/churchcrm-plugin/commit/9d50bdef34fa3bcf2be4521302318fb855e3048e))
+
 ## [0.10.0](https://github.com/EBVN-Tech/churchcrm-plugin/compare/custom-routes-v0.9.0...custom-routes-v0.10.0) (2026-12-20)
 
 
