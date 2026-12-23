@@ -151,8 +151,8 @@ done
 # --- Payments ---
 get "$FIN_KEY" '/payments?from=2026-12-01'
 ok 'payments: one element per group key, sorted by date then id' '[.items[].key] == ["k2", "k1", "k5"]'
-ok 'payments: element shape (key, id, date, familyId, method, total, lines, externalId)' \
-    '.items[0] == {key: "k2", id: 12, date: "2026-12-01", familyId: null, method: "CHECK", total: 25, lines: [{id: 12, fundId: 1, amount: 25, comment: ""}], externalId: null}'
+ok 'payments: element shape (key, id, date, familyId, method, checkNumber, total, lines, externalId)' \
+    '.items[0] == {key: "k2", id: 12, date: "2026-12-01", familyId: null, method: "CHECK", checkNumber: null, total: 25, lines: [{id: 12, fundId: 1, amount: 25, comment: ""}], externalId: null}'
 ok 'payments: key, id and fundId are present in every element and line' \
     'all(.items[]; has("key") and has("id") and (.lines | all(has("fundId") and has("id"))))'
 ok 'payments: a payment split over two funds is one element with two lines, total is their sum' \
@@ -599,11 +599,170 @@ post "$FIN_KEY" /payments "$(payload kl193-table)"
 status_is 'link table: a second call replays the payment: 200' 200
 expect_eq 'link table: a second call does not recreate it (the link row stays)' "$(all_links)-$(links_of kl193-table)" '1-1'
 
+# --- Check number (KL-215): recorded once per family, on a CHECK payment ---
+# ChurchCRM stores it as an integer (plg_CheckNo) and puts it first in the payment's key.
+DUP_BODY='{success: false, error: "Invalid data", fields: {checkNumber: "already recorded for this family"}}'
+FORMAT_MESSAGE='text of 1 to 16 digits, not only zeros'
+# check_payload <externalId> <checkNumber> [jq filter applied to the valid CHECK body]
+check_payload() { payload "$1" "| .method = \"CHECK\" | .checkNumber = \"$2\" ${3:-}"; }
+# numbers_of <externalId>: plg_CheckNo of every row of the linked payment.
+numbers_of() { sqlval "SELECT GROUP_CONCAT(IFNULL(plg_CheckNo, 'null') ORDER BY plg_plgID) FROM pledge_plg WHERE plg_GroupKey = BINARY '$(link_key "$1")'"; }
+# rows_with <checkNumber> <familyId>: ChurchCRM rows of that family with that number.
+rows_with() { sqlval "SELECT COUNT(*) FROM pledge_plg WHERE plg_CheckNo = $1 AND plg_FamID = $2"; }
+# number_of_key <key>: checkNumber of GET /payments, as JSON (null or a text).
+number_of_key() { get "$FIN_KEY" '/payments?from=2026-12-01'; printf '%s' "$BODY" | jq -c '.items[] | select(.key == "'"$1"'") | .checkNumber'; }
+# screen_payment <method> <checkNumber>: a payment entered through ChurchCRM's own editor API.
+screen_payment() {
+    curl -sS -m 40 -o /dev/null -X POST -H "x-api-key: $FIN_KEY" -H 'Content-Type: application/json' \
+        --data '{"type":"Payment","iMethod":"'"$1"'","FamilyID":1,"Date":"2025-02-14","iCheckNo":"'"$2"'","FundSplit":"[{\"FundID\":1,\"Amount\":\"12.50\",\"Comment\":\"\"}]"}' \
+        "$CRM_URL/api/payments/" || { echo "FAIL: curl error on POST /api/payments/"; exit 1; }
+}
+sql <<<"DELETE FROM config_cfg WHERE cfg_name = 'bRequireCheckNumber'; INSERT INTO config_cfg (cfg_name, cfg_value) VALUES ('bRequireCheckNumber', '1')" || { echo "FAIL: cannot set bRequireCheckNumber"; exit 1; }
+
+post "$FIN_KEY" /payments "$(check_payload kl215-a 1234567)"
+status_is 'check number: CHECK with a checkNumber, while ChurchCRM requires one: 201' 201
+KEY_CK="$(printf '%s' "$BODY" | jq -r '.key')"
+expect_eq 'check number: plg_CheckNo is written on the row' "$(numbers_of kl215-a)" 1234567
+expect_eq 'check number: GET /payments returns it as text' "$(number_of_key "$KEY_CK")" '"1234567"'
+expect_eq 'check number: GET /payments returns null for a payment of the route without one' "$(number_of_key "$KEY_A1")" null
+sql <<<"UPDATE pledge_plg SET plg_CheckNo = 0 WHERE plg_GroupKey = BINARY '$KEY_A1'" || { echo "FAIL: cannot store a zero check number"; exit 1; }
+expect_eq 'check number: GET /payments returns null for a stored 0' "$(number_of_key "$KEY_A1")" null
+sql <<<"UPDATE pledge_plg SET plg_CheckNo = NULL WHERE plg_GroupKey = BINARY '$KEY_A1'" || { echo "FAIL: cannot remove the zero check number"; exit 1; }
+screen_payment CHECK 0005550001
+KEY_SCREEN="$(last_row_key)"
+expect_eq "check number: a payment entered in ChurchCRM is returned without leading zeros" "$(number_of_key "$KEY_SCREEN")" '"5550001"'
+screen_payment CASH ''
+expect_eq "check number: a payment entered in ChurchCRM without one is returned with null" "$(number_of_key "$(last_row_key)")" null
+sql <<'SQL' || { echo "FAIL: cannot add a group with a number on its second row only"; exit 1; }
+INSERT INTO pledge_plg (plg_FamID, plg_FYID, plg_date, plg_amount, plg_method, plg_CheckNo, plg_comment, plg_PledgeOrPayment, plg_fundID, plg_NonDeductible, plg_GroupKey) VALUES
+ (2, 36, '2026-12-07', 5.00, 'CHECK', NULL,    '', 'Payment', 1, 0, 'k-second-row'),
+ (2, 36, '2026-12-07', 6.00, 'CHECK', 5550002, '', 'Payment', 2, 0, 'k-second-row');
+SQL
+expect_eq 'check number: GET /payments takes the number of the first row that has one' "$(number_of_key k-second-row)" '"5550002"'
+
+# Leading zeros: only the canonical form is stored, returned and put in the key.
+post "$FIN_KEY" /payments "$(check_payload kl215-zero 0001234)"
+status_is 'check number: with leading zeros: 201' 201
+KEY_ZERO="$(printf '%s' "$BODY" | jq -r '.key')"
+ok 'check number: the generated key starts with the number without its leading zeros' '.key | startswith("1234|")'
+expect_eq 'check number: stored without leading zeros' "$(numbers_of kl215-zero)" 1234
+expect_eq 'check number: returned without leading zeros' "$(number_of_key "$KEY_ZERO")" '"1234"'
+
+# Replay: its own rows are not a duplicate.
+BEFORE_ROWS="$(all_rows)"
+BEFORE_LINKS="$(all_links)"
+PROBE_BEFORE="$(probe_total)"
+for number in 0001234 1234; do
+    post "$FIN_KEY" /payments "$(check_payload kl215-zero "$number")"
+    status_is "check number: the same request replayed with $number: 200" 200
+    ok "check number: replay with $number: same key, created false" '. == {success: true, key: "'"$KEY_ZERO"'", created: false}'
+done
+expect_eq 'check number: the replays wrote no row and no link' "$(all_rows)-$(all_links)" "$BEFORE_ROWS-$BEFORE_LINKS"
+expect_eq 'check number: the replays fired no hook' "$(probe_total)" "$PROBE_BEFORE"
+
+# The same externalId with another number, or without it: 409.
+for change in '| .checkNumber = "7654321"' '| del(.checkNumber)'; do
+    post "$FIN_KEY" /payments "$(check_payload kl215-a 1234567 "$change")"
+    status_is "check number: same externalId ($change): 409" 409
+    ok "check number: 409 body without a check number ($change)" '.success == false and ((tostring | contains("1234567") or contains("7654321")) | not)'
+done
+expect_eq 'check number: the 409 requests changed nothing' "$(all_rows)-$(all_links)-$(numbers_of kl215-a)" "$BEFORE_ROWS-$BEFORE_LINKS-1234567"
+expect_eq 'check number: the 409 requests fired no hook' "$(probe_total)" "$PROBE_BEFORE"
+
+# Another externalId, same family, same number: refused at any date, however the first one was entered.
+for number in 1234567 0001234567 5550001 0005550001; do
+    post "$FIN_KEY" /payments "$(check_payload kl215-dup "$number" '| .date = "2025-01-09"')"
+    status_is "check number: $number already recorded for this family: 422" 422
+    ok "check number: $number: the exact body, no number in it" ". == $DUP_BODY"
+done
+expect_eq 'check number: the duplicates wrote no row and no link' "$(all_rows)-$(all_links)" "$BEFORE_ROWS-$BEFORE_LINKS"
+expect_eq 'check number: the duplicates fired no hook' "$(probe_total)" "$PROBE_BEFORE"
+
+# The same number is free for another family, and without a family.
+post "$FIN_KEY" /payments "$(check_payload kl215-family2 1234567 '| .familyId = 2')"
+status_is 'check number: the same number for another family: 201' 201
+post "$FIN_KEY" /payments "$(check_payload kl215-nofam1 1234567 '| .familyId = null')"
+status_is 'check number: the same number without a family: 201' 201
+post "$FIN_KEY" /payments "$(check_payload kl215-nofam2 1234567 '| .familyId = null')"
+status_is 'check number: the same number again without a family: 201' 201
+
+# A check split over two funds: every row carries the number, its replay is not a duplicate.
+SPLIT="$(payload_lines kl215-split '| .method = "CHECK" | .checkNumber = "4440001"')"
+post "$FIN_KEY" /payments "$SPLIT"
+status_is 'check number: a check split with lines: 201' 201
+expect_eq 'check number: every row of the split check carries the number' "$(numbers_of kl215-split)" '4440001,4440001'
+post "$FIN_KEY" /payments "$SPLIT"
+status_is 'check number: the split check replayed: 200' 200
+expect_eq 'check number: the replay of the split check added no row' "$(rows_of kl215-split)" 2
+
+post "$FIN_KEY" /payments "$(check_payload kl215-long 9999999999999999)"
+status_is 'check number: 16 digits: 201' 201
+expect_eq 'check number: 16 digits are stored whole' "$(numbers_of kl215-long)" 9999999999999999
+
+# Two requests at once for one check: one payment.
+for number in 8880001 8880002 8880003 8880004 8880005; do
+    for i in 1 2; do
+        (curl -sS -m 40 -o /dev/null -w '%{http_code}' -X POST -H "x-api-key: $FIN_KEY" -H 'Content-Type: application/json' \
+            --data "$(check_payload "kl215-race$number-$i" "$number")" "$CRM_URL/plugins/custom-routes/payments" >"$PAYTMP/ck$number-$i") &
+    done
+    wait
+    expect_eq "check number: two simultaneous requests for check $number create one payment" "$(rows_with "$number" 1)" 1
+    expect_eq "check number: two simultaneous requests for check $number answer one 201 and one 422" \
+        "$(cat "$PAYTMP/ck$number-1" <(echo) "$PAYTMP/ck$number-2" <(echo) | sort | tr '\n' ' ')" '201 422 '
+done
+
+# The lock of a check: when it cannot be taken within 10 seconds, 503 and nothing is created.
+CHECK_LOCK="$(sqlval "SELECT SHA1('check|1|6660001')")"
+(sql <<<"SELECT GET_LOCK('$CHECK_LOCK', 0); SELECT SLEEP(15)" >/dev/null) &
+sleep 2
+post "$FIN_KEY" /payments "$(check_payload kl215-locked 0006660001)"
+status_is 'check number: check lock not obtained within 10 seconds: 503' 503
+ok 'check number: the 503 body holds no check number' '.success == false and ((tostring | contains("6660001")) | not)'
+wait
+expect_eq 'check number: nothing created while the check was locked' "$(rows_with 6660001 1)-$(links_of kl215-locked)" 0-0
+post "$FIN_KEY" /payments "$(check_payload kl215-locked 0006660001)"
+status_is 'check number: the same request once the check is free: 201' 201
+
+# 422 with a fixed message, the received value is not echoed, nothing is written.
+BEFORE_ROWS="$(all_rows)"
+case422check() { # <description> <message> <received value that must not come back, or ''> <jq filter on the valid CHECK body>
+    post "$FIN_KEY" /payments "$(check_payload kl215-bad 3330001 "$4")"
+    status_is "check number: $1: 422" 422
+    ok "check number: $1: fixed message on checkNumber only" \
+        '. == {success: false, error: "Invalid data", fields: {checkNumber: "'"$2"'"}}'
+    if [ -n "$3" ]; then ok "check number: $1: the received value is not echoed" '(tostring | contains("'"$3"'")) | not'; fi
+}
+case422check 'a number, not a text' "$FORMAT_MESSAGE" 3330002 '| .checkNumber = 3330002'
+case422check 'null' "$FORMAT_MESSAGE" '' '| .checkNumber = null'
+case422check 'a list' "$FORMAT_MESSAGE" 3330002 '| .checkNumber = ["3330002"]'
+case422check 'empty' "$FORMAT_MESSAGE" '' '| .checkNumber = ""'
+case422check 'a letter' "$FORMAT_MESSAGE" '33a0002' '| .checkNumber = "33a0002"'
+case422check 'a leading space' "$FORMAT_MESSAGE" 3330002 '| .checkNumber = " 3330002"'
+case422check 'a sign' "$FORMAT_MESSAGE" 3330002 '| .checkNumber = "-3330002"'
+case422check 'a trailing line break' "$FORMAT_MESSAGE" 3330002 '| .checkNumber = "3330002\n"'
+case422check 'digits that are not ASCII' "$FORMAT_MESSAGE" '١٢٣' '| .checkNumber = "١٢٣"'
+case422check '17 digits' "$FORMAT_MESSAGE" 12345678901234567 '| .checkNumber = "12345678901234567"'
+case422check 'only zeros' "$FORMAT_MESSAGE" 0000 '| .checkNumber = "0000"'
+case422check 'sent with CASH' 'only for a CHECK payment' 3330001 '| .method = "CASH"'
+case422check 'sent with BANKDRAFT' 'only for a CHECK payment' 3330001 '| .method = "BANKDRAFT"'
+expect_eq 'check number: refused requests wrote nothing' "$(all_rows)" "$BEFORE_ROWS"
+sql <<<"DELETE FROM config_cfg WHERE cfg_name = 'bRequireCheckNumber'" || { echo "FAIL: cannot reset bRequireCheckNumber"; exit 1; }
+
 # --- No value in an error or in the log ---
 LOG="$(eval "$CRM_LOG" 2>/dev/null)"
 if [ -z "$LOG" ]; then
     STATUS='-'; BODY='CRM_LOG printed nothing'; fail 'the ChurchCRM log can be read'
 fi
+# The test-only hook probe writes the payment key, which starts with the check number: its own
+# lines are left out of the check number search.
+OWN_LOG="$(printf '%s' "$LOG" | grep -vF 'HOOKPROBE ')"
+for number in 1234567 7654321 5550001 4440001 9999999999999999 8880001 6660001 3330001 3330002 12345678901234567; do
+    if printf '%s' "$OWN_LOG" | grep -qF -- "$number"; then
+        STATUS='-'; BODY="the log contains a check number: $number"; fail 'no check number in the log'
+    fi
+done
+PASSED=$((PASSED + 1))
+echo 'ok   no check number in the log'
 for secret in "$SECRET_COMMENT" "$SECRET_AMOUNT_A" "$SECRET_AMOUNT_B" "$PAY_COMMENT" "$PAY_AMOUNT" "$LINE_A" "$LINE_B" "$CHECK_MESSAGE" 'cccccccccc'; do
     if printf '%s' "$LOG" | grep -qF -- "$secret"; then
         STATUS='-'; BODY="the log contains a value: $secret"; fail 'no amount or comment in the log'
