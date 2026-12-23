@@ -610,7 +610,7 @@ numbers_of() { sqlval "SELECT GROUP_CONCAT(IFNULL(plg_CheckNo, 'null') ORDER BY 
 # rows_with <checkNumber> <familyId>: ChurchCRM rows of that family with that number.
 rows_with() { sqlval "SELECT COUNT(*) FROM pledge_plg WHERE plg_CheckNo = $1 AND plg_FamID = $2"; }
 # number_of_key <key>: checkNumber of GET /payments, as JSON (null or a text).
-number_of_key() { get "$FIN_KEY" '/payments?from=2026-12-01'; printf '%s' "$BODY" | jq -c '.items[] | select(.key == "'"$1"'") | .checkNumber'; }
+number_of_key() { get "$FIN_KEY" '/payments?from=2025-01-01'; printf '%s' "$BODY" | jq -c '.items[] | select(.key == "'"$1"'") | .checkNumber'; }
 # screen_payment <method> <checkNumber>: a payment entered through ChurchCRM's own editor API.
 screen_payment() {
     curl -sS -m 40 -o /dev/null -X POST -H "x-api-key: $FIN_KEY" -H 'Content-Type: application/json' \
@@ -722,6 +722,14 @@ wait
 expect_eq 'check number: nothing created while the check was locked' "$(rows_with 6660001 1)-$(links_of kl215-locked)" 0-0
 post "$FIN_KEY" /payments "$(check_payload kl215-locked 0006660001)"
 status_is 'check number: the same request once the check is free: 201' 201
+
+# A check created without a number is still replayed once ChurchCRM requires one again.
+sql <<<"UPDATE config_cfg SET cfg_value = '0' WHERE cfg_name = 'bRequireCheckNumber'" || { echo "FAIL: cannot set bRequireCheckNumber"; exit 1; }
+post "$FIN_KEY" /payments "$(payload kl215-nonumber '| .method = "CHECK"')"
+status_is 'check number: CHECK without a number while ChurchCRM does not require one: 201' 201
+sql <<<"UPDATE config_cfg SET cfg_value = '1' WHERE cfg_name = 'bRequireCheckNumber'" || { echo "FAIL: cannot set bRequireCheckNumber"; exit 1; }
+post "$FIN_KEY" /payments "$(payload kl215-nonumber '| .method = "CHECK"')"
+status_is 'check number: its replay with the setting on again: 200' 200
 
 # 422 with a fixed message, the received value is not echoed, nothing is written.
 BEFORE_ROWS="$(all_rows)"
