@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.0](https://github.com/EBVN-Tech/churchcrm-plugin/compare/custom-routes-v0.11.0...custom-routes-v0.12.0) (2026-12-23)
+
+
+### Features
+
+* **custom-routes:** record the check number of a payment [KL-215] ([#34](https://github.com/EBVN-Tech/churchcrm-plugin/issues/34)) ([a4056c5](https://github.com/EBVN-Tech/churchcrm-plugin/commit/a4056c5cf73f5e3dc5d1f8d967dd2153766d5314))
+
 ## [0.11.0](https://github.com/EBVN-Tech/churchcrm-plugin/compare/custom-routes-v0.10.0...custom-routes-v0.11.0) (2026-12-22)
 
 
