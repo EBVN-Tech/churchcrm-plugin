@@ -20,18 +20,21 @@ use Propel\Runtime\Propel;
  * method returns [HTTP code, JSON body] or throws an HttpException.
  *
  * All need the Finance permission of the API key's account, as ChurchCRM's
- * own finance pages do. No amount or comment is ever logged or put in an error.
+ * own finance pages do. No amount, comment or check number is ever logged or
+ * put in an error.
  *
  * @phpstan-type Line array{fundId: int, amount: string}
- * @phpstan-type Payment array{externalId: string, date: string, familyId: int|null, method: string, lines: list<Line>, comment: string}
+ * @phpstan-type Payment array{externalId: string, date: string, familyId: int|null, method: string, checkNumber: string|null, lines: list<Line>, comment: string}
  */
 class FinanceController
 {
     private const EXTERNAL_ID_PATTERN = '/^[A-Za-z0-9_-]{1,50}$/D';
     private const AMOUNT_PATTERN = '/^[0-9]{1,6}(\.[0-9]{1,2})?$/D';
     private const METHODS = ['CASH', 'CHECK', 'BANKDRAFT'];
+    /** plg_CheckNo is a bigint(16): 16 digits at most. */
+    private const CHECK_NUMBER_PATTERN = '/^[0-9]{1,16}$/D';
     private const LOCK_SECONDS = 10;
-    private const FIELDS = ['externalId', 'date', 'familyId', 'method', 'fundId', 'amount', 'lines', 'comment'];
+    private const FIELDS = ['externalId', 'date', 'familyId', 'method', 'checkNumber', 'fundId', 'amount', 'lines', 'comment'];
     private const LINE_KEYS = ['fundId', 'amount'];
     private const MIN_LINES = 2;
     private const MAX_LINES = 10;
@@ -76,10 +79,12 @@ class FinanceController
                     'date' => (string) $row->getDate('Y-m-d'),
                     'familyId' => $familyId > 0 ? $familyId : null,
                     'method' => $row->getMethod(),
+                    'checkNumber' => null,
                     'total' => 0.0,
                     'lines' => [],
                 ];
             }
+            $items[$key]['checkNumber'] ??= self::canonicalCheckNumber((string) $row->getCheckNo());
             $amount = (float) $row->getAmount();
             $items[$key]['total'] += $amount;
             $items[$key]['lines'][] = [
@@ -133,8 +138,11 @@ class FinanceController
      *
      * The lookup and the creation run under a MySQL named lock (GET_LOCK), which
      * serializes simultaneous requests for one externalId, and the payment and its
-     * link are written in one transaction. ChurchCRM's hooks (donation.received,
-     * gift.recorded) fire after the commit, as ChurchCRM's own payment editor does.
+     * link are written in one transaction. A check with a number and a family takes
+     * a second lock, so that two requests cannot record it twice. ChurchCRM's rules
+     * on check numbers apply to a new payment only. ChurchCRM's hooks
+     * (donation.received, gift.recorded) fire after the commit, as ChurchCRM's own
+     * payment editor does.
      *
      * @param mixed $body parsed JSON body, validated here
      *
@@ -148,19 +156,27 @@ class FinanceController
         }
         $payment = $this->validatePayment($body);
         $payload = $this->paymentPayload($payment);
-        $this->requireCheckNumberRule($payload);
 
         $con = Propel::getWriteConnection(PledgeTableMap::DATABASE_NAME);
         // Before any transaction: a DDL statement commits the open one.
         PaymentLinks::ensureTable($con);
         // The link table compares externalId without case: the lock must not depend on it either.
-        $lockName = sha1(strtolower($payment['externalId']));
-        if (!$this->acquireLock($con, $lockName)) {
-            throw new HttpException(503, 'Payment creation busy, retry');
+        $lockNames = [sha1(strtolower($payment['externalId']))];
+        if ($payment['checkNumber'] !== null && $payment['familyId'] !== null) {
+            // Always after the externalId lock, so two requests cannot wait for each other.
+            $lockNames[] = sha1('check|' . $payment['familyId'] . '|' . $payment['checkNumber']);
         }
 
         $writer = null;
+        $held = [];
         try {
+            foreach ($lockNames as $lockName) {
+                if (!$this->acquireLock($con, $lockName)) {
+                    throw new HttpException(503, 'Payment creation busy, retry');
+                }
+                $held[] = $lockName;
+            }
+            // After the locks: the transaction must see what their previous holder committed.
             $con->beginTransaction();
             try {
                 $link = PaymentLinks::find($payment['externalId'], $con);
@@ -172,6 +188,8 @@ class FinanceController
                         throw new HttpException(409, 'externalId already used with another content');
                     }
                 } else {
+                    $this->refuseRecordedCheck($payment);
+                    $this->requireCheckNumberRule($payload);
                     $writer = PledgeWriter::forCurrentUser();
                     $key = $writer->create(PledgeGroupInput::fromPayload($payload));
                     PaymentLinks::insert($payment['externalId'], $key, $con);
@@ -183,7 +201,9 @@ class FinanceController
                 throw $e;
             }
         } finally {
-            $this->releaseLock($con, $lockName);
+            foreach (array_reverse($held) as $lockName) {
+                $this->releaseLock($con, $lockName);
+            }
         }
         // Only after the commit: a rolled back payment must announce nothing. The writer
         // holds the hooks while a transaction is open, and nothing else releases them.
@@ -194,7 +214,7 @@ class FinanceController
 
     /**
      * The payload ChurchCRM's own payment editor sends (FinancialService), without a
-     * check number or a deposit.
+     * deposit.
      *
      * @param Payment $payment
      */
@@ -204,6 +224,7 @@ class FinanceController
             'type' => 'Payment',
             'iMethod' => $payment['method'],
             'FamilyID' => $payment['familyId'],
+            'iCheckNo' => $payment['checkNumber'],
             'Date' => $payment['date'],
             'FYID' => FiscalYearUtils::getFiscalYearIdForDate($payment['date']),
             'DepositID' => null,
@@ -216,9 +237,29 @@ class FinanceController
     }
 
     /**
-     * ChurchCRM's rule on check numbers (bRequireCheckNumber), as its own payment
-     * editor applies it. The route has no check number field: a CHECK payment is
-     * refused when the setting is on. Nothing from ChurchCRM's message goes out.
+     * ChurchCRM's duplicate rule: one check number per family, at any date. Asked
+     * apart from validateChecks(), so that this refusal has its own fixed message.
+     * For a new payment only: the rows of a replayed one would match themselves.
+     *
+     * @param Payment $payment
+     *
+     * @throws HttpException 422 when the family already has a row with this number
+     */
+    private function refuseRecordedCheck(array $payment): void
+    {
+        if ($payment['checkNumber'] === null || $payment['familyId'] === null) {
+            return;
+        }
+        if ((new FinancialService())->locateFamilyCheck($payment['checkNumber'], (string) $payment['familyId']) > 0) {
+            throw new HttpException(422, 'Invalid data', ['checkNumber' => 'already recorded for this family']);
+        }
+    }
+
+    /**
+     * ChurchCRM's rules on check numbers, as its own payment editor applies them.
+     * The one left to fail here is bRequireCheckNumber: a CHECK payment without a
+     * number is refused when the setting is on. Nothing from ChurchCRM's message
+     * goes out.
      *
      * @throws HttpException 422 on a CHECK payment the rule refuses, 403 if the
      *                       Finance permission is refused here
@@ -269,6 +310,7 @@ class FinanceController
         if (!is_string($comment) || mb_strlen($comment) > 200 || preg_match('/[\x{10000}-\x{10FFFF}]/u', $comment) === 1) {
             $errors['comment'] = 'text of 200 characters at most, without emoji';
         }
+        $checkNumber = $this->validateCheckNumber($body, $errors);
         $lines = $this->validateLines($body, $errors);
         // familyId must be present: an explicit null creates a payment without family.
         $familyId = $body['familyId'] ?? null;
@@ -284,9 +326,35 @@ class FinanceController
             'date' => (string) $date,
             'familyId' => $familyId === null ? null : (int) $familyId,
             'method' => (string) $method,
+            'checkNumber' => $checkNumber,
             'lines' => $lines,
             'comment' => (string) $comment,
         ];
+    }
+
+    /**
+     * The optional "checkNumber" of a CHECK payment, in its canonical form. Adds
+     * the invalid field to $errors, with a fixed message.
+     *
+     * @param array<mixed> $body
+     * @param array<string, string> $errors
+     *
+     * @return string|null null when not sent or not valid
+     */
+    private function validateCheckNumber(array $body, array &$errors): ?string
+    {
+        if (!array_key_exists('checkNumber', $body)) {
+            return null;
+        }
+        $raw = $body['checkNumber'];
+        $number = is_string($raw) && preg_match(self::CHECK_NUMBER_PATTERN, $raw) === 1 ? self::canonicalCheckNumber($raw) : null;
+        if ($number === null) {
+            $errors['checkNumber'] = 'text of 1 to 16 digits, not only zeros';
+        } elseif (in_array($body['method'] ?? null, ['CASH', 'BANKDRAFT'], true)) {
+            $errors['checkNumber'] = 'only for a CHECK payment';
+        }
+
+        return $number;
     }
 
     /**
@@ -391,6 +459,17 @@ class FinanceController
         return ['fundId' => $fundId, 'amount' => $amount];
     }
 
+    /**
+     * A check number without its leading zeros, as ChurchCRM's integer column keeps
+     * it, or null for none (empty, or zeros only).
+     */
+    private static function canonicalCheckNumber(string $number): ?string
+    {
+        $number = ltrim($number, '0');
+
+        return $number === '' ? null : $number;
+    }
+
     /** Decimal text, 0.01 to 999999.99, 2 decimals at most, no sign, no exponent. */
     private static function isAmount(string $value): bool
     {
@@ -406,8 +485,8 @@ class FinanceController
      * True when the stored rows are exactly the payment that was asked for: as
      * many rows as lines (so none when the payment was deleted in ChurchCRM), the
      * same fund and amount for each (in any order), and on every row the same
-     * date, family, method and comment. The identity (externalId and key) is the
-     * link's, checked by the caller.
+     * date, family, method, check number and comment. The identity (externalId and
+     * key) is the link's, checked by the caller.
      *
      * @param array<\ChurchCRM\model\ChurchCRM\Pledge> $rows
      * @param Payment $payment
@@ -424,6 +503,7 @@ class FinanceController
                 (string) $row->getDate('Y-m-d') !== $payment['date']
                 || ($familyId > 0 ? $familyId : null) !== $payment['familyId']
                 || $row->getMethod() !== $payment['method']
+                || self::canonicalCheckNumber((string) $row->getCheckNo()) !== $payment['checkNumber']
                 || (string) $row->getComment() !== $payment['comment']
             ) {
                 return false;
