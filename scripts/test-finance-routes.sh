@@ -344,9 +344,9 @@ status_is 'POST /payments: the same request after the payment was deleted in Chu
 expect_eq 'POST /payments: no new row after the deletion' "$(all_rows)" "$BEFORE_ROWS"
 expect_eq 'POST /payments: the link row is kept after the deletion' "$(links_of kl193-deleted)" 1
 
-# CHECK without a check number: ChurchCRM's bRequireCheckNumber decides. The route has no
-# check number field, so with the setting on the request is refused (422, field checkNumber)
-# and nothing is written, no hook fired; with it off the same payment is created.
+# CHECK without a check number: ChurchCRM's bRequireCheckNumber decides. With the setting
+# on the request is refused (422, field checkNumber) and nothing is written, no hook fired;
+# with it off the same payment is created.
 sql <<'SQL' || { echo "FAIL: cannot set bRequireCheckNumber"; exit 1; }
 DELETE FROM config_cfg WHERE cfg_name = 'bRequireCheckNumber';
 INSERT INTO config_cfg (cfg_name, cfg_value) VALUES ('bRequireCheckNumber', '1');
