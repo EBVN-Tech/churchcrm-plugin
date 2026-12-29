@@ -323,7 +323,7 @@ ChurchCRM's field definitions before it is used as a column name.
 ### `GET /envelopes`
 
 Every donation envelope number with its holder, person or family. Needs ChurchCRM 7.9.2
-(`501` before) and the Finance permission (`403` otherwise).
+(`501` before) and the Finance permission (`403` otherwise). Excluded group not found: `503`.
 
 ```json
 { "success": true, "enabled": true, "highest": 215, "count": 2, "items": [
@@ -347,7 +347,8 @@ Sets or removes one person's envelope number. Needs the Finance permission **and
 (ChurchCRM asks Finance on its person editor and EditRecords on its Envelope Manager).
 
 JSON body: `{ "envelope": 42 }`, or `{ "envelope": null }` to remove the number. Response `200`:
-`{ "success": true, "id": 12 }`, also when the person already holds that number.
+`{ "success": true, "id": 12 }`, also when the person already holds that number. A number that another
+holder shares already (data written outside ChurchCRM's checks) is refused with `409`, even unchanged.
 
 | Case | Response |
 |---|---|
@@ -355,6 +356,7 @@ JSON body: `{ "envelope": 42 }`, or `{ "envelope": null }` to remove the number.
 | Missing permission | `403` |
 | Body that is not a JSON object | `400` |
 | `envelope` absent, not a JSON integer (`"42"`, `4.5`), or outside 1 to 8388607; unknown field | `422`, `fields.envelope` or the name of the unknown field |
+| Excluded group not found (see the plugin settings) | `503` |
 | Unknown person, or in the excluded group | `404` |
 | Person envelope numbers turned off (set and remove) | `409`, `fields.envelope` = `person_envelopes_disabled` |
 | Number held by another person | `409`, `fields.envelope` = `assigned_to_person` |

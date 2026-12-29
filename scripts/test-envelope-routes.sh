@@ -232,6 +232,7 @@ give_family 1 "$SECRET_B"; give_person 4 0
 before="$(numbers)"
 put 5 "$SECRET_B"
 refused 'number of a family' 409 assigned_to_family
+same 'nothing is written on a family-only conflict' "$(numbers)" "$before"
 give_family 2 "$SECRET_A"
 before="$(numbers)"
 put 5 "$SECRET_A"
