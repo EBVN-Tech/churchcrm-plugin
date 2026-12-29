@@ -5,8 +5,8 @@
 #   scripts/test-finance-routes.sh seed    # once: fictional accounts, fields, funds
 #   scripts/test-finance-routes.sh         # runs the scenarios
 #
-# Run it ONLY against a disposable ChurchCRM 7.9.0 test instance (for example
-# a local Docker one) with the custom-routes plugin enabled. It writes to the
+# Run it ONLY against a disposable ChurchCRM 7.9.0 or later test instance
+# (for example a local Docker one) with the custom-routes plugin enabled. It writes to the
 # database: "seed" adds records, a run replaces every payment (and drops the plugin's
 # payment link table, created again on first use), then creates some.
 #
@@ -48,20 +48,28 @@ INSERT INTO family_custom_master (fam_custom_Order, fam_custom_Field, fam_custom
     VALUES (1, 'c1', 'ext-id', NULL, 2, 3);
 INSERT INTO family_fam (fam_ID, fam_Name, fam_DateEntered) VALUES (1, 'Testfamily A', NOW()), (2, 'Testfamily B', NOW());
 INSERT INTO person_per (per_ID, per_FirstName, per_LastName, per_fam_ID, per_fmr_ID, per_cls_ID, per_DateEntered) VALUES
-    (2, 'Svc', 'Finance', 0, 0, 1, NOW()), (3, 'Svc', 'Nofinance', 0, 0, 1, NOW()), (4, 'Tech', 'Account', 0, 0, 1, NOW()),
+    (2, 'Svc', 'Finance', DEFAULT, 0, 1, NOW()), (3, 'Svc', 'Nofinance', DEFAULT, 0, 1, NOW()), (4, 'Tech', 'Account', DEFAULT, 0, 1, NOW()),
     (5, 'Alice', 'Donor', 1, 1, 1, NOW()), (6, 'Bob', 'Donor', 2, 1, 1, NOW()), (7, 'Carol', 'Empty', 2, 2, 1, NOW());
 -- Person 4 is in the excluded group and has a donor number: it must not be returned.
 INSERT INTO person_custom (per_ID, c7) VALUES (5, '0042'), (6, '17'), (7, NULL), (4, '9999');
 INSERT INTO user_usr (usr_per_ID, usr_UserName, usr_apiKey, usr_Finance, usr_AddRecords, usr_EditRecords, usr_NeedPasswordChange)
     VALUES (2, 'svc-fin', 'kl40-fin-key', 1, 1, 1, 0), (3, 'svc-nofin', 'kl40-nofin-key', 0, 1, 1, 0);
+-- Since ChurchCRM 7.9.1 the column holds the SHA-256 of the key.
+SET @hash = IF((SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE()
+    AND table_name = 'user_usr' AND column_name = 'usr_apiKeyPrefix') = 0, 'DO 0',
+    'UPDATE user_usr SET usr_apiKey = SHA2(usr_apiKey, 256) WHERE usr_per_ID IN (2, 3)');
+PREPARE hash_keys FROM @hash;
+EXECUTE hash_keys;
 -- For payments credited to a person: two more members of family 1 (8, 11) and two persons
 -- without a family (9, 10). DEFAULT is "no family" (0 before ChurchCRM 7.9.3, NULL since).
 INSERT INTO person_per (per_ID, per_FirstName, per_LastName, per_fam_ID, per_fmr_ID, per_cls_ID, per_DateEntered) VALUES
     (8, 'Dana', 'Donor', 1, 2, 1, NOW()), (9, 'Erin', 'Solo', DEFAULT, 0, 1, NOW()), (10, 'Finn', 'Solo', DEFAULT, 0, 1, NOW()),
     (11, 'Gail', 'Mover', 1, 3, 1, NOW());
--- More excluded persons: a first name only with spaces around it, no name at all, a namesake of 4.
+-- More excluded persons: a first name only with spaces around it, no name at all, a namesake of
+-- 4, alone in family 3.
+INSERT INTO family_fam (fam_ID, fam_Name, fam_DateEntered) VALUES (3, 'Techfamily', NOW());
 INSERT INTO person_per (per_ID, per_FirstName, per_LastName, per_fam_ID, per_fmr_ID, per_cls_ID, per_DateEntered) VALUES
-    (12, '  alpha bot ', '', DEFAULT, 0, 1, NOW()), (13, '', '', DEFAULT, 0, 1, NOW()), (14, 'Tech', 'Account', DEFAULT, 0, 1, NOW());
+    (12, '  alpha bot ', '', DEFAULT, 0, 1, NOW()), (13, '', '', DEFAULT, 0, 1, NOW()), (14, 'Tech', 'Account', 3, 1, 1, NOW());
 INSERT INTO group_grp (grp_ID, grp_Name, grp_Type, grp_RoleListID) VALUES (1, 'Technical accounts', 0, 0);
 INSERT INTO person2group2role_p2g2r (p2g2r_per_ID, p2g2r_grp_ID, p2g2r_rle_ID) VALUES (4, 1, 1), (12, 1, 1), (13, 1, 1), (14, 1, 1);
 UPDATE donationfund_fun SET fun_Name = 'General' WHERE fun_ID = 1;
@@ -570,7 +578,8 @@ SQL
 post "$FIN_KEY" /payments "$(payload_lines kl152-ten '| .lines = [range(1; 11) | {fundId: ., amount: "1.00"}]')"
 status_is 'POST /payments lines: ten lines over ten funds: 201' 201
 expect_eq 'POST /payments lines: ten rows' "$(rows_of kl152-ten)" 10
-sql <<<"DELETE FROM donationfund_fun WHERE fun_ID > 3" || { echo "FAIL: cannot remove funds 4 to 10"; exit 1; }
+# The rows first: since ChurchCRM 7.9.3 a fund with payments cannot be deleted.
+sql <<<"DELETE FROM pledge_plg WHERE plg_fundID > 3; DELETE FROM donationfund_fun WHERE fun_ID > 3" || { echo "FAIL: cannot remove funds 4 to 10"; exit 1; }
 
 # Permission: checked before anything is read or written.
 BEFORE_ROWS="$(all_rows)"
@@ -825,6 +834,9 @@ status_is 'person: without the Finance permission: 403 before the person is look
 post "$FIN_KEY" /payments "$(person_payload kl293-excluded 4)"
 status_is 'person: a person of the excluded group: 201' 201
 expect_eq 'person: GET /payments returns the excluded person' "$(read_as kl293-excluded)" '[4,null]'
+post "$FIN_KEY" /payments "$(person_payload kl293-excluded-family 14)"
+status_is 'person: a person of the excluded group who has a family: 201' 201
+expect_eq 'person: GET /payments returns the excluded person and their family' "$(read_as kl293-excluded-family)" '[14,3]'
 
 # Without personId: no person is written or returned.
 post "$FIN_KEY" /payments "$(payload kl293-family)"
@@ -970,7 +982,7 @@ ok 'excluded-persons: the 403 names no person' '(tostring | contains("Tech")) | 
 get "$FIN_KEY" '/persons'
 ok 'persons: the excluded persons are still not returned' '([.items[].id] | (index(4) == null) and (index(12) == null) and (index(13) == null) and (index(14) == null)) and ([.items[].id] | index(5) != null)'
 get "$FIN_KEY" '/families'
-ok 'families: the excluded persons are not counted' '[.items[] | .memberCount] | add == 6'
+ok 'families: a family of excluded persons only is still not returned' '[.items[].id] == [1, 2]'
 excluded_group ''
 get "$FIN_KEY" '/excluded-persons'
 status_is 'excluded-persons without a group set: 200' 200
