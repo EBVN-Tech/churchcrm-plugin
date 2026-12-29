@@ -1,6 +1,6 @@
 # Route specification — Custom Routes 0.9.0
 
-Target: ChurchCRM 7.9.0 (`POST /payments` needs it; the other routes were written against 7.8.0). Route base: `/plugins/custom-routes`.
+Target: ChurchCRM 7.9.0 (`POST /payments` needs it; the other routes were written against 7.8.0). The envelope routes need 7.9.2 and answer `501` before. Route base: `/plugins/custom-routes`.
 
 ## Principle
 
@@ -14,7 +14,8 @@ the `person.created`, `person.updated`, `family.created`,
 `family.updated` hooks. The plugin never writes SQL into `person_per` or
 `family_fam`.
 Payments are written by ChurchCRM's own `FinancialService` (see `POST /payments`),
-never by SQL into `pledge_plg`.
+never by SQL into `pledge_plg`. A person's envelope number is written by ChurchCRM's own
+`EnvelopeService` (see `PUT /person/{id}/envelope`).
 
 The calling application decides itself between creation and update:
 it keeps the ChurchCRM ID returned on creation. No known
@@ -37,6 +38,8 @@ guess a match (by email or by name).
 | `GET /lists/{id}` | none beyond a valid key |
 | `GET /payments`, `POST /payments`, `GET /funds` | Finance (`User::isFinanceEnabled()`) |
 | `GET /persons/custom/{code}` | security of the field |
+| `GET /envelopes` | Finance |
+| `PUT /person/{id}/envelope` | Finance **and** EditRecords |
 | `GET /events/{id}/attendance` | none beyond a valid key |
 | `POST /events`, `PATCH /events/{id}`, `DELETE /events/{id}` | AddEvent |
 
@@ -104,13 +107,17 @@ Since 0.7.1, the response adds `doNotEmailPropertyId` and `doNotSmsPropertyId` (
 Since 0.9.0, it adds `noteEdit: true`: a calling application can turn a feature on as soon as
 the plugin is installed, without comparing version numbers or probing a route for a `404`.
 
-Checks the installation: `version`, `userId`, `addRecords`, `editRecords`,
+Checks the installation: `personEnvelopes` (see below), `version`, `userId`, `addRecords`, `editRecords`,
 `configured`, `configurationError`, `excludedGroup` (configured name) and
 `excludedPersons` (number of hidden persons).
 
 `userId` is the ChurchCRM user behind the API key. It tells the calling application
 which notes it wrote itself, hence which ones the ChurchCRM API lets it edit
 (see `PATCH /person/{id}/note/{noteId}`).
+
+`personEnvelopes` tells whether ChurchCRM's person envelope numbers are turned on: `true` when
+both `bUseDonationEnvelopes` and `bPersonEnvelopeNumbers` are on, `false` otherwise, `null`
+before ChurchCRM 7.9.2 (the envelope routes then answer `501`).
 
 ### `GET /persons`
 
@@ -313,6 +320,57 @@ be a custom field of persons, and not the external ID field (`422` with `fields.
 received value); a field the account cannot see answers `403`. The code is checked against
 ChurchCRM's field definitions before it is used as a column name.
 
+### `GET /envelopes`
+
+Every donation envelope number with its holder, person or family. Needs ChurchCRM 7.9.2
+(`501` before) and the Finance permission (`403` otherwise). Excluded group not found: `503`.
+
+```json
+{ "success": true, "enabled": true, "highest": 215, "count": 2, "items": [
+  { "envelope": 42, "personId": 12, "familyId": null },
+  { "envelope": 215, "personId": null, "familyId": 3 } ] }
+```
+
+- `enabled`: ChurchCRM's person envelope numbers are turned on (`EnvelopeService::personEnvelopesEnabled()`).
+  `items` and `highest` are returned even when it is `false`.
+- `items`: every number above `0`, deceased and inactive persons included, sorted by number, then
+  persons before families, then by id. One of `personId` and `familyId` is `null`. Persons of the
+  excluded group, and families whose members are all excluded, are not listed.
+- `highest`: the highest number stored, **every holder included, excluded ones too**; `0` when there
+  is none.
+- Families may share a number. A person's number should not repeat, but ChurchCRM only checks it
+  while person envelope numbers are turned on.
+
+### `PUT /person/{id}/envelope`
+
+Sets or removes one person's envelope number. Needs the Finance permission **and** EditRecords
+(ChurchCRM asks Finance on its person editor and EditRecords on its Envelope Manager).
+
+JSON body: `{ "envelope": 42 }`, or `{ "envelope": null }` to remove the number. Response `200`:
+`{ "success": true, "id": 12 }`, also when the person already holds that number. A number that another
+holder shares already (data written outside ChurchCRM's checks) is refused with `409`, even unchanged.
+
+| Case | Response |
+|---|---|
+| ChurchCRM before 7.9.2 | `501` |
+| Missing permission | `403` |
+| Body that is not a JSON object | `400` |
+| `envelope` absent, not a JSON integer (`"42"`, `4.5`), or outside 1 to 8388607; unknown field | `422`, `fields.envelope` or the name of the unknown field |
+| Excluded group not found (see the plugin settings) | `503` |
+| Unknown person, or in the excluded group | `404` |
+| Person envelope numbers turned off (set and remove) | `409`, `fields.envelope` = `person_envelopes_disabled` |
+| Number held by another person | `409`, `fields.envelope` = `assigned_to_person` |
+| Number held by a family (alone or with another person) | `409`, `fields.envelope` = `assigned_to_family` |
+
+- The write goes through ChurchCRM's `EnvelopeService::commitAssignments()`, which checks
+  uniqueness and takes its own database locks: two simultaneous requests for one number give one
+  `200` and one `409`. A refused request writes nothing.
+- The record's `DateLastEdited` and `EditedBy` are **not** updated, as in ChurchCRM's Envelope
+  Manager. Known ChurchCRM behavior: on a record edited before, its history gains an "Updated"
+  entry that repeats the date and author of that earlier edit.
+- ChurchCRM's `person.updated` hook fires when the number changes.
+- Family numbers cannot be written, and the two settings cannot be changed, through the plugin.
+
 ### `POST /person`
 
 JSON body. `externalId`, `firstName` and `lastName` required. Without
@@ -511,9 +569,10 @@ Body: `{ "success": false, "error": "…", "fields": { "email": "invalid format"
 | `302` | Missing key: ChurchCRM redirects to its login page. The client does not follow redirects and treats this case as an authentication failure |
 | `403` | Missing permission, on the route or on a custom field |
 | `404` | Person or family not found |
-| `409` | `POST /payments`: the `externalId` already exists with another content, with other capitals, or for a payment deleted in ChurchCRM since |
+| `409` | `POST /payments`: the `externalId` already exists with another content, with other capitals, or for a payment deleted in ChurchCRM since; `PUT /person/{id}/envelope`: number already held, or person envelope numbers turned off |
 | `422` | Validation, unknown field, no field sent |
 | `500` | Internal error (`"Internal error"`, details in the ChurchCRM log) |
+| `501` | Envelope routes on a ChurchCRM before 7.9.2 |
 | `503` | Plugin not configured (external ID field missing or duplicated); `POST /payments`: lock not obtained within 10 seconds |
 
 An unknown JSON field gives `422`: a typo must not go through
@@ -524,8 +583,9 @@ silently.
 - Responses and error messages never return a received value,
   only field names. Only exception: `GET …/custom`, which
   returns the values the account is allowed to read, `GET /persons/custom/{code}`, which
-  returns one field for every person, and `GET /payments`, which returns amounts, comments and
-  check numbers (Finance permission). `POST /payments` never echoes what it received, except that
+  returns one field for every person, `GET /payments`, which returns amounts, comments and
+  check numbers (Finance permission), and `GET /envelopes`, which returns envelope numbers, a
+  donor identifier (Finance permission). `POST /payments` never echoes what it received, except that
   the key of a check starts with its number.
 - The plugin's logs only contain the route, the method and the
   exception type with its file and line. Never a value nor the message
@@ -574,6 +634,10 @@ calls them with `curl`, one scenario per criterion (including simultaneous reque
 with fictional data (see the header of the script for the environment; `seed` creates the
 accounts, fields and funds). The hook scenarios also need the test-only plugin of
 `tests/hook-probe/` (never released) installed on that instance. It writes to the database: never run it on a real instance.
+
+Envelope routes (`/envelopes`, `/person/{id}/envelope`, `personEnvelopes` of `/ping`):
+`scripts/test-envelope-routes.sh`, on a disposable ChurchCRM 7.9.2 or later (`seed`, then the
+scenarios), and its `old` mode on a 7.9.0 instance. Same warning: it writes to the database.
 
 Behavior: HTTP calls on the instance, before any import of real
 data, with test records deleted afterwards. One scenario per row

@@ -4,7 +4,7 @@
 
 **ChurchCRM plugin: the custom routes the API does not provide.**
 
-Persons, families, custom fields, events, attendance and payments, under
+Persons, families, custom fields, events, attendance, payments and envelope numbers, under
 `/plugins/custom-routes/`, for an external application (intranet, sync tool).
 A route is added when a need arises.
 
@@ -59,7 +59,7 @@ Base: `/plugins/custom-routes`. Fields, responses and errors in detail: [`docs/S
 
 | Method | Route | Purpose | Required permission |
 |---|---|---|---|
-| `GET` | `/ping` | checks the installation and settings | valid key |
+| `GET` | `/ping` | checks the installation and settings; `personEnvelopes` tells whether person envelope numbers are on | valid key |
 | `GET` | `/{persons,families}` | full lists, excluding the excluded group | valid key |
 | `POST` | `/{person,family}` | creates a record (idempotent by `externalId`) | AddRecords |
 | `PATCH` | `/{person,family}/{id}` | updates the fields sent | EditRecords |
@@ -71,6 +71,8 @@ Base: `/plugins/custom-routes`. Fields, responses and errors in detail: [`docs/S
 | `POST` | `/payments` | creates a payment once per `externalId`, over one fund (`fundId`, `amount`) or 2 to 10 (`lines`) (the response carries the key ChurchCRM generated; same request again: same payment, `409` if the content differs; a `CHECK` payment takes a `checkNumber`, recorded once per family, and is refused without one when ChurchCRM requires it; the key of a check carries its number: do not log it or put it in a URL) | Finance |
 | `GET` | `/funds` | donation funds, active or not | Finance |
 | `GET` | `/persons/custom/{code}` | one person custom field for every person where it is filled | security of the field |
+| `GET` | `/envelopes` | every donation envelope number with its person or family, and the highest one (ChurchCRM 7.9.2+) | Finance |
+| `PUT` | `/person/{id}/envelope` | sets or removes a person's envelope number, under ChurchCRM's uniqueness rules (ChurchCRM 7.9.2+) | Finance + EditRecords |
 | `GET` | `/lists/{id}` | options of a ChurchCRM list (classification, family role…) | valid key |
 | `POST` | `/events` | creates an event | Add Event |
 | `PATCH` | `/events/{id}` | updates an event | Add Event |
@@ -110,8 +112,8 @@ What the plugin can and cannot do:
 | Capability | Used | Detail |
 |---|---|---|
 | New HTTP routes | yes | only behind ChurchCRM's API key check; each write also checks the key account's permissions |
-| Database read | yes | persons, families, custom fields, lists, events, attendance, payments and funds (Finance permission) |
-| Database write | yes | Propel models; custom field values with prepared SQL statements (values bound, column names taken from ChurchCRM's own field definitions); payments through ChurchCRM's `PledgeWriter`, serialized by a MySQL named lock, and the link from each payment's `externalId` to its key in the plugin's own table `custom_routes_payment_link` (created on first use) |
+| Database read | yes | persons, families, custom fields, lists, events, attendance, payments, funds and envelope numbers (Finance permission) |
+| Database write | yes | Propel models; custom field values with prepared SQL statements (values bound, column names taken from ChurchCRM's own field definitions); a person's envelope number through ChurchCRM's `EnvelopeService`; payments through ChurchCRM's `PledgeWriter`, serialized by a MySQL named lock, and the link from each payment's `externalId` to its key in the plugin's own table `custom_routes_payment_link` (created on first use) |
 | Outbound network calls | no | |
 | File system writes | no | |
 | Shell, `eval`, `unserialize` | no | |

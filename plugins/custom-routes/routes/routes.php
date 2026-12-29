@@ -7,6 +7,7 @@
 
 use ChurchCRM\Authentication\AuthenticationManager;
 use ChurchCRM\dto\SystemConfig;
+use ChurchCRM\Plugins\CustomRoutes\EnvelopeController;
 use ChurchCRM\Plugins\CustomRoutes\FinanceController;
 use ChurchCRM\Plugins\CustomRoutes\HttpException;
 use ChurchCRM\Plugins\CustomRoutes\CustomRoutesPlugin;
@@ -24,6 +25,7 @@ if ($plugin === null) {
 }
 $controller = new SyncController($plugin);
 $finance = new FinanceController();
+$envelopes = new EnvelopeController($plugin);
 
 /**
  * Runs an action and formats the JSON response. Logs only contain the
@@ -69,6 +71,8 @@ $app->get('/custom-routes/ping', function (Request $request, Response $response)
         // Capabilities, so a calling application can enable a feature as soon as the plugin
         // is installed, without comparing version numbers or probing a route for a 404.
         'noteEdit' => true,
+        // null before ChurchCRM 7.9.2, else whether person envelope numbers are turned on.
+        'personEnvelopes' => EnvelopeController::personEnvelopesState(),
         'configured' => $plugin->isConfigured(),
         'configurationError' => $plugin->getConfigurationError(),
         'excludedGroup' => $plugin->getExcludedGroupName(),
@@ -132,6 +136,15 @@ $app->post('/custom-routes/payments', function (Request $request, Response $resp
 
 $app->get('/custom-routes/funds', function (Request $request, Response $response) use ($finance, $respond): Response {
     return $respond($request, $response, fn () => $finance->funds());
+});
+
+// Donation envelope numbers (ChurchCRM 7.9.2 or later): every number with its
+// holder (Finance), and one person's number (Finance and EditRecords).
+$app->get('/custom-routes/envelopes', function (Request $request, Response $response) use ($envelopes, $respond): Response {
+    return $respond($request, $response, fn () => $envelopes->envelopes());
+});
+$app->put('/custom-routes/person/{id:[0-9]+}/envelope', function (Request $request, Response $response, array $args) use ($envelopes, $respond): Response {
+    return $respond($request, $response, fn () => $envelopes->setPersonEnvelope((int) $args['id'], $request->getParsedBody()));
 });
 
 // One person custom field for every person where it is filled (donor number).
