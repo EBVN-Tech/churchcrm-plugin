@@ -283,7 +283,8 @@ Send `fundId` and `amount` (one fund) **or** `lines` (several funds), never both
   payment **deleted** in ChurchCRM since its creation is a `409` as well (nothing left to match),
   never a second payment: the link stays. `"0001234"` and `"1234"` are the same check number.
 - `422` with the name of every invalid field in `fields` (never the received value) for: a missing or
-  malformed `externalId`, `date`, `familyId` (an absent key is an error: send `null`), `method`,
+  malformed `externalId`, `date`, `familyId` (without `personId`, an absent key is an error: send
+  `null`), `personId` (see "Person"), `method`,
   `fundId` or `amount`; a `checkNumber` that is not valid (`"text of 1 to 16 digits, not only zeros"`,
   `null` included) or sent with `CASH` or `BANKDRAFT` (`"only for a CHECK payment"`); a fund or
   family that does not exist; a `comment` over 200 characters or with an emoji; an unknown field. Everything is checked before the first write. The errors of `lines` are
@@ -303,8 +304,8 @@ Send `fundId` and `amount` (one fund) **or** `lines` (several funds), never both
     covers a person without family, or who changed family. The refusal is a `422` with exactly
     `{ "success": false, "error": "Invalid data", "fields": { "checkNumber": "already recorded for this family" } }`;
     nothing is written, no hook fires. A calling application can rely on this text, which is the
-    same for a person. The same number is accepted for another family, for another person without
-    family, and for a payment with neither (`familyId: null`, no `personId`).
+    same for a person. The same number is accepted when neither the family nor the person already
+    has it, and for a payment with neither (`familyId: null`, no `personId`).
   - Without `checkNumber` (`FinancialService::validateChecks()`): with ChurchCRM's
     `bRequireCheckNumber` setting on (its default), a `CHECK` payment is refused with `422` and exactly
     `{ "success": false, "error": "Invalid data", "fields": { "checkNumber": "check number required by this ChurchCRM for a CHECK payment" } }`;
