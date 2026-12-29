@@ -326,11 +326,15 @@ Send `fundId` and `amount` (one fund) **or** `lines` (several funds), never both
   family, `sha1('check|person|<personId>|<number>')`, so two simultaneous
   requests with different `externalId` record it once: one answers `201`, the other `422`. Either
   lock not obtained within 10 seconds: `503`, nothing created, retry the same request. ChurchCRM's
-  own screens do not take these locks.
+  own screens do not take these locks. Payments sent at once can still conflict in the database (a
+  deadlock, or a record changed since it was read): the whole transaction then runs again, under the
+  same locks, 5 attempts at most with a short random wait. Only the committed attempt fires hooks.
+  A conflict at the fifth attempt is a `500` `"Internal error"`, nothing written: retry the same
+  request. No other error is retried.
 - **ChurchCRM version.** The rows are written by ChurchCRM's `PledgeWriter` (audit log, history,
   hooks), as its own payment editor does; the plugin needs ChurchCRM 7.9.0 (`minimumCRMVersion`),
   where `FinancialService::insertPledgeorPayment()` no longer exists. Any error from ChurchCRM while
-  writing is a `500` `"Internal error"` and nothing is written.
+  writing is a `500` `"Internal error"` and nothing is written (database conflicts: see above).
 - No amount, comment, check number or other received value in an error message or in the plugin's
   log.
 
