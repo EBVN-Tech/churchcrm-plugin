@@ -14,6 +14,7 @@ use ChurchCRM\Service\PledgeWriter;
 use ChurchCRM\Utils\FiscalYearUtils;
 use Propel\Runtime\ActiveQuery\Criteria;
 use Propel\Runtime\Connection\ConnectionInterface;
+use Propel\Runtime\Connection\ConnectionWrapper;
 use Propel\Runtime\Propel;
 
 /**
@@ -36,6 +37,10 @@ class FinanceController
     /** plg_CheckNo is a bigint(16): 16 digits at most. */
     private const CHECK_NUMBER_PATTERN = '/^[0-9]{1,16}$/D';
     private const LOCK_SECONDS = 10;
+    /** As PledgeWriter since ChurchCRM 7.9.3: creations can deadlock more than once. */
+    private const CREATE_ATTEMPTS = 5;
+    /** ER_CHECKREAD and ER_LOCK_DEADLOCK: the database cancelled the transaction. */
+    private const CONFLICT_CODES = [1020, 1213];
     private const FIELDS = ['externalId', 'date', 'personId', 'familyId', 'method', 'checkNumber', 'fundId', 'amount', 'lines', 'comment'];
     private const LINE_KEYS = ['fundId', 'amount'];
     private const MIN_LINES = 2;
@@ -165,9 +170,10 @@ class FinanceController
      * serializes simultaneous requests for one externalId, and the payment and its
      * link are written in one transaction. A check with a number and a family or a
      * person takes a second lock, so that two requests cannot record it twice.
-     * ChurchCRM's rules on check numbers apply to a new payment only. ChurchCRM's
-     * hooks (donation.received, gift.recorded) fire after the commit, as ChurchCRM's
-     * own payment editor does.
+     * Requests for other payments can still conflict in the database: the whole
+     * transaction then runs again, under the same locks. ChurchCRM's rules on check
+     * numbers apply to a new payment only. ChurchCRM's hooks (donation.received,
+     * gift.recorded) fire after the commit, as ChurchCRM's own payment editor does.
      *
      * @param mixed $body parsed JSON body, validated here
      *
@@ -193,7 +199,6 @@ class FinanceController
             $lockNames[] = sha1('check|' . $checkOwner . '|' . $payment['checkNumber']);
         }
 
-        $writer = null;
         $held = [];
         try {
             foreach ($lockNames as $lockName) {
@@ -203,30 +208,10 @@ class FinanceController
                 $held[] = $lockName;
             }
             // After the locks: the transaction must see what their previous holder committed.
-            $con->beginTransaction();
-            try {
-                $link = PaymentLinks::find($payment['externalId'], $con);
-                if ($link !== null) {
-                    $key = $link['groupKey'];
-                    $created = false;
-                    $rows = PledgeQuery::create()->filterByGroupKey($key)->orderById()->find($con);
-                    if ($link['externalId'] !== $payment['externalId'] || !$this->sameContent($rows->getArrayCopy(), $payment)) {
-                        throw new HttpException(409, 'externalId already used with another content');
-                    }
-                } else {
-                    $this->refuseRecordedCheck($payment, $con);
-                    $this->requireCheckNumberRule($payload);
-                    $writer = PledgeWriter::forCurrentUser();
-                    $key = $writer->create(PledgeGroupInput::fromPayload($payload));
-                    $this->refuseJoinedFamily($payment, $key, $con);
-                    PaymentLinks::insert($payment['externalId'], $key, $con);
-                    $created = true;
-                }
-                $con->commit();
-            } catch (\Throwable $e) {
-                $con->rollBack();
-                throw $e;
-            }
+            [$key, $created, $writer] = $this->transactionRetryingConflicts(
+                $con,
+                fn () => $this->recordPayment($payment, $payload, $con)
+            );
         } finally {
             foreach (array_reverse($held) as $lockName) {
                 $this->releaseLock($con, $lockName);
@@ -237,6 +222,109 @@ class FinanceController
         $writer?->releaseHooks();
 
         return [$created ? 201 : 200, ['success' => true, 'key' => $key, 'created' => $created]];
+    }
+
+    /**
+     * One attempt: the payment already linked to the externalId, or its creation and
+     * its link, inside the caller's transaction. The writer of a new payment holds its
+     * hooks, for the caller to release after the commit.
+     *
+     * @param Payment $payment
+     *
+     * @return array{0: string, 1: bool, 2: PledgeWriter|null} key, created, writer of a new payment
+     *
+     * @throws HttpException 409 or 422
+     */
+    private function recordPayment(array $payment, object $payload, ConnectionInterface $con): array
+    {
+        $link = PaymentLinks::find($payment['externalId'], $con);
+        if ($link !== null) {
+            $rows = PledgeQuery::create()->filterByGroupKey($link['groupKey'])->orderById()->find($con);
+            if ($link['externalId'] !== $payment['externalId'] || !$this->sameContent($rows->getArrayCopy(), $payment)) {
+                throw new HttpException(409, 'externalId already used with another content');
+            }
+
+            return [$link['groupKey'], false, null];
+        }
+        $this->refuseRecordedCheck($payment, $con);
+        $this->requireCheckNumberRule($payload);
+        $writer = PledgeWriter::forCurrentUser();
+        $key = $writer->create(PledgeGroupInput::fromPayload($payload));
+        $this->refuseJoinedFamily($payment, $key, $con);
+        PaymentLinks::insert($payment['externalId'], $key, $con);
+
+        return [$key, true, $writer];
+    }
+
+    /**
+     * Runs $work in a transaction, and again from the start when the database cancelled
+     * it for a conflict, up to CREATE_ATTEMPTS times, as ChurchCRM's TransactionConflict
+     * does (7.9.3, absent from 7.9.0). $work must leave nothing outside the database: a
+     * cancelled attempt must announce nothing. Instance pooling is off meanwhile, so
+     * that an attempt does not reuse a row a cancelled one read or changed.
+     *
+     * @template T
+     *
+     * @param \Closure(): T $work
+     *
+     * @return T
+     */
+    private function transactionRetryingConflicts(ConnectionInterface $con, \Closure $work): mixed
+    {
+        $turnedOff = Propel::disableInstancePooling();
+        try {
+            for ($attempt = 1;; $attempt++) {
+                $con->beginTransaction();
+                try {
+                    $result = $work();
+                    $con->commit();
+
+                    return $result;
+                } catch (\Throwable $e) {
+                    try {
+                        $this->cancelTransaction($con);
+                    } catch (\Throwable) {
+                        // The attempt's error is the one to report, and without a
+                        // rollback there is no other attempt.
+                        throw $e;
+                    }
+                    if ($attempt >= self::CREATE_ATTEMPTS || !self::isConflict($e)) {
+                        throw $e;
+                    }
+                    usleep(random_int(10, 50) * 1000 * $attempt);
+                }
+            }
+        } finally {
+            if ($turnedOff) {
+                Propel::enableInstancePooling();
+            }
+        }
+    }
+
+    /**
+     * forceRollBack() and not rollBack(): after a conflict PDO can answer that no
+     * transaction is open, rollBack() then does nothing without an error, and the next
+     * beginTransaction() would open none.
+     */
+    private function cancelTransaction(ConnectionInterface $con): void
+    {
+        if ($con instanceof ConnectionWrapper) {
+            $con->forceRollBack();
+        } else {
+            $con->rollBack();
+        }
+    }
+
+    /** True when the error, or one it wraps, is a conflict the database reported. */
+    private static function isConflict(\Throwable $e): bool
+    {
+        for ($cause = $e; $cause !== null; $cause = $cause->getPrevious()) {
+            if ($cause instanceof \PDOException && in_array((int) ($cause->errorInfo[1] ?? 0), self::CONFLICT_CODES, true)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -319,14 +407,24 @@ class FinanceController
      * number is refused when the setting is on. Nothing from ChurchCRM's message
      * goes out.
      *
+     * Asked without PersonID: the family is already the person's and duplicates are
+     * refuseRecordedCheck()'s. With it, ChurchCRM reads the person again under a
+     * shared lock, which deadlocks two payments of one person, and refuses here a
+     * number of a family they have joined since.
+     *
      * @throws HttpException 422 on a CHECK payment the rule refuses, 403 if the
      *                       Finance permission is refused here
      */
     private function requireCheckNumberRule(object $payload): void
     {
+        $withoutPerson = clone $payload;
+        unset($withoutPerson->PersonID);
         try {
-            (new FinancialService())->validateChecks($payload);
+            (new FinancialService())->validateChecks($withoutPerson);
         } catch (\Throwable $e) {
+            if (self::isConflict($e)) {
+                throw $e;
+            }
             if ($e->getCode() === 401) {
                 throw new HttpException(403, 'Finance permission required');
             }

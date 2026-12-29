@@ -997,6 +997,114 @@ get "$FIN_KEY" '/excluded-persons'
 status_is 'excluded-persons with two groups of that name: 503' 503
 sql <<<"DELETE FROM group_grp WHERE grp_ID = 2" || { echo "FAIL: cannot remove the second group"; exit 1; }
 
+# --- Check payments sent at once are all recorded (KL-298) ---
+# pairs <externalId prefix> <check number base> <jq filter>: 25 pairs of simultaneous CHECK
+# payments, each with its own externalId and check number. Prints the statuses, counted.
+pairs() {
+    local i j n
+    for i in $(seq 1 25); do
+        for j in 1 2; do
+            n=$((i * 2 + j - 2))
+            (curl -sS -m 40 -o /dev/null -w '%{http_code}\n' -X POST -H "x-api-key: $FIN_KEY" -H 'Content-Type: application/json' \
+                --data "$(check_payload "$1-$n" "$(($2 + n))" "${3:-}")" "$CRM_URL/plugins/custom-routes/payments" >"$PAYTMP/$1-$n") &
+        done
+        wait
+    done
+    cat "$PAYTMP/$1"-* | sort | uniq -c | tr -s ' ' | tr '\n' ';'
+}
+# written <externalId prefix>: links, and rows joined to them.
+written() {
+    sqlval "SELECT CONCAT(COUNT(DISTINCT l.external_id), ' links, ', COUNT(p.plg_plgID), ' rows, ', COUNT(DISTINCT p.plg_GroupKey), ' payments')
+        FROM custom_routes_payment_link l LEFT JOIN pledge_plg p ON p.plg_GroupKey = BINARY l.group_key WHERE l.external_id LIKE '$1-%'"
+}
+ALL_WRITTEN='50 links, 50 rows, 50 payments'
+PROBE_BEFORE="$(probe_total)"
+expect_eq 'concurrency: 25 pairs of checks of one family at once: 50 answers 201' "$(pairs kl298-fam 9100000)" ' 50 201;'
+expect_eq 'concurrency: the checks of the family are all recorded and linked' "$(written kl298-fam)" "$ALL_WRITTEN"
+expect_eq 'concurrency: 25 pairs of checks of one person without family at once: 50 answers 201' \
+    "$(pairs kl298-solo 9200000 '| del(.familyId) | .personId = 10')" ' 50 201;'
+expect_eq 'concurrency: the checks of the person are all recorded and linked' "$(written kl298-solo)" "$ALL_WRITTEN"
+# One line per payment: each announces donation.received once and gift.recorded once, and an
+# attempt the database cancelled announces nothing.
+HOOKS_SENT="$(eval "$CRM_LOG" 2>/dev/null | grep -F 'HOOKPROBE ' | tail -n +$((PROBE_BEFORE + 1)) | grep -o 'HOOKPROBE [^ ]* [^ ]*' | sort)"
+HOOKS_DUE="$(sql <<<"SELECT group_key FROM custom_routes_payment_link WHERE external_id LIKE 'kl298-%'" | tail -n +2 |
+    while read -r key; do printf 'HOOKPROBE donation.received %s\nHOOKPROBE gift.recorded %s\n' "$key" "$key"; done | sort)"
+expect_eq 'concurrency hooks: 100 payments, two hooks each, nothing else' \
+    "$(printf '%s\n' "$HOOKS_SENT" | wc -l | tr -d ' ')-$([ "$HOOKS_SENT" = "$HOOKS_DUE" ] && echo same || echo different)" '200-same'
+
+# A conflict the database reports is retried: a trigger raises the given error on the first
+# attempts to write the link. Its counter is a MyISAM table, which a rollback leaves alone.
+# fail_link <error number> <attempts that fail> [second error number, for the second attempt]
+fail_link() {
+    sql <<SQL || { echo "FAIL: cannot add the failing trigger"; exit 1; }
+DROP TRIGGER IF EXISTS kl298_fail;
+DROP TABLE IF EXISTS kl298_attempts;
+CREATE TABLE kl298_attempts (n int) ENGINE=MyISAM;
+DELIMITER //
+CREATE TRIGGER kl298_fail BEFORE INSERT ON custom_routes_payment_link FOR EACH ROW
+BEGIN
+    DECLARE attempt int;
+    INSERT INTO kl298_attempts VALUES (1);
+    SELECT COUNT(*) INTO attempt FROM kl298_attempts;
+    IF attempt = 2 AND $2 >= 2 THEN
+        SIGNAL SQLSTATE '45000' SET MYSQL_ERRNO = ${3:-$1};
+    ELSEIF attempt <= $2 THEN
+        SIGNAL SQLSTATE '45000' SET MYSQL_ERRNO = $1;
+    END IF;
+END//
+SQL
+}
+attempts() { sqlval "SELECT COUNT(*) FROM kl298_attempts"; }
+
+BEFORE_ROWS="$(all_rows)"
+BEFORE_LINKS="$(all_links)"
+fail_link 1213 2 1020
+post "$FIN_KEY" /payments "$(payload_lines kl298-retry)"
+status_is 'conflict: a deadlock then a changed record, then success: 201' 201
+KEY_RETRY="$(printf '%s' "$BODY" | jq -r '.key')"
+expect_eq 'conflict: the third attempt is the one written' "$(attempts)-$(rows_of kl298-retry)-$(links_of kl298-retry)" '3-2-1'
+expect_eq 'conflict: the cancelled attempts wrote nothing' "$(all_rows)-$(all_links)" "$((BEFORE_ROWS + 2))-$((BEFORE_LINKS + 1))"
+expect_eq 'conflict: hooks of the successful attempt only' \
+    "$(probe_count donation.received "$KEY_RETRY")-$(probe_count gift.recorded "$KEY_RETRY")" '2-1'
+
+BEFORE_ROWS="$(all_rows)"
+BEFORE_LINKS="$(all_links)"
+PROBE_BEFORE="$(probe_total)"
+fail_link 1213 99
+post "$FIN_KEY" /payments "$(payload kl298-always)"
+status_is 'conflict: at every attempt: 500' 500
+ok 'conflict: at every attempt: Internal error' '. == {success: false, error: "Internal error"}'
+expect_eq 'conflict: five attempts at most' "$(attempts)" 5
+fail_link 1644 99
+post "$FIN_KEY" /payments "$(payload kl298-other)"
+status_is 'conflict: another database error: 500' 500
+expect_eq 'conflict: another database error is not retried' "$(attempts)" 1
+expect_eq 'conflict: the failed requests wrote nothing and fired no hook' \
+    "$(all_rows)-$(all_links)-$(probe_total)" "$BEFORE_ROWS-$BEFORE_LINKS-$PROBE_BEFORE"
+sql <<<"DROP TRIGGER kl298_fail; DROP TABLE kl298_attempts" || { echo "FAIL: cannot remove the failing trigger"; exit 1; }
+post "$FIN_KEY" /payments "$(payload kl298-always)"
+status_is 'conflict: the lock was released, the same request then passes: 201' 201
+
+# A person without family joins, during the request, a family that already has that number.
+post "$FIN_KEY" /payments "$(check_payload kl298-taken 9300001)"
+status_is 'joined family: the family records the check number: 201' 201
+BEFORE_ROWS="$(all_rows)"
+BEFORE_LINKS="$(all_links)"
+moved_while_waiting kl298-joined "$(person_check kl298-joined 9 9300001)" 9 1
+status_is 'joined family: during the request, with a check number the family has: 500, not the 422 of a required number' 500
+expect_eq 'joined family: nothing written' "$(all_rows)-$(all_links)" "$BEFORE_ROWS-$BEFORE_LINKS"
+post "$FIN_KEY" /payments "$(person_check kl298-joined 9 9300001)"
+status_is 'joined family: the next request: 422' 422
+ok 'joined family: the next request: already recorded for this family' ". == $DUP_BODY"
+move_to 9 DEFAULT
+
+OWN_LOG="$(eval "$CRM_LOG" 2>/dev/null | grep -vF 'HOOKPROBE ')"
+for number in 9100001 9200001 9300001; do
+    if printf '%s' "$OWN_LOG" | grep -qF -- "$number"; then
+        STATUS='-'; BODY="the log contains a check number: $number"; fail 'no check number of the concurrent checks in the log'
+    fi
+done
+
 # --- No value in an error or in the log ---
 LOG="$(eval "$CRM_LOG" 2>/dev/null)"
 if [ -z "$LOG" ]; then
