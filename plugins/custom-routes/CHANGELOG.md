@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.13.0](https://github.com/EBVN-Tech/churchcrm-plugin/compare/custom-routes-v0.12.0...custom-routes-v0.13.0) (2026-12-29)
+
+
+### Features
+
+* **custom-routes:** credit a payment to a person [KL-293] ([#39](https://github.com/EBVN-Tech/churchcrm-plugin/issues/39)) ([ce5f6c8](https://github.com/EBVN-Tech/churchcrm-plugin/commit/ce5f6c841501738c42c8404bb2960e4b488976f6))
+
+
+### Bug Fixes
+
+* **custom-routes:** retry a payment cancelled by a conflict [KL-298] ([#41](https://github.com/EBVN-Tech/churchcrm-plugin/issues/41)) ([2a85f09](https://github.com/EBVN-Tech/churchcrm-plugin/commit/2a85f09e0d4627a1107f701ab4cfe0ec4a9489e7))
+
 ## [0.12.0](https://github.com/EBVN-Tech/churchcrm-plugin/compare/custom-routes-v0.11.0...custom-routes-v0.12.0) (2026-12-29)
 
 
