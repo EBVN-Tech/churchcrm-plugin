@@ -122,7 +122,7 @@ Logs hold the route, the method and the error type, never a value received or an
 exception message.
 
 Each release PR carries a checks report on the exact content released: PHPStan against
-ChurchCRM 7.8.0, and ChurchCRM's [`plugin-scan.php`](https://github.com/ChurchCRM/CRM/blob/master/scripts/plugin-scan.php),
+ChurchCRM 7.9.3, and ChurchCRM's [`plugin-scan.php`](https://github.com/ChurchCRM/CRM/blob/master/scripts/plugin-scan.php),
 the scan ChurchCRM maintainers run on community plugins (manifest, file types, dangerous
 functions, outbound hosts, file writes). CI runs the same checks on every change.
 
