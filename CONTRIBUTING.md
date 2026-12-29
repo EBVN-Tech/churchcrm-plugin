@@ -102,7 +102,7 @@ Run them before pushing:
 scripts/check-report.sh /tmp/tools
 ```
 
-It runs PHP syntax, the `plugin.json` checks, PHPStan level 6 against ChurchCRM 7.9.0,
+It runs PHP syntax, the `plugin.json` checks, PHPStan level 6 against ChurchCRM 7.9.3,
 ChurchCRM's `plugin-scan.php` and the zip build. CI runs the same checks on your pull
 request; all must pass.
 

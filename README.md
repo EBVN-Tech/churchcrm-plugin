@@ -90,7 +90,7 @@ For each plugin, CI checks:
 - PHP 8.4 syntax (`php -l`);
 - the `plugin.json` (`scripts/check-plugins.php`): fields required by ChurchCRM, id equal
   to the folder name, `mainClass` and `routesFile` present, release-please entries;
-- the code with PHPStan (level 6), against the ChurchCRM 7.9.0 code: unknown class,
+- the code with PHPStan (level 6), against the ChurchCRM 7.9.3 code: unknown class,
   missing import, wrong call;
 - ChurchCRM's `plugin-scan.php`, the review scan for community plugins: manifest, file
   types, dangerous functions, outbound hosts, file writes;
