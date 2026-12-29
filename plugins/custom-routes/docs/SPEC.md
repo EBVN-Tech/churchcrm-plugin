@@ -36,7 +36,7 @@ guess a match (by email or by name).
 | `PATCH /person/{id}/custom`, `PATCH /family/{id}/custom` | EditRecords, plus the security of each field |
 | `PATCH /person/{id}/properties` | EditRecords |
 | `GET /lists/{id}` | none beyond a valid key |
-| `GET /payments`, `POST /payments`, `GET /funds` | Finance (`User::isFinanceEnabled()`) |
+| `GET /payments`, `POST /payments`, `GET /funds`, `GET /excluded-persons` | Finance (`User::isFinanceEnabled()`) |
 | `GET /persons/custom/{code}` | security of the field |
 | `GET /envelopes` | Finance |
 | `PUT /person/{id}/envelope` | Finance **and** EditRecords |
@@ -66,7 +66,7 @@ did what.
 |---|---|---|
 | `personExternalIdField` | `ext-id` | Name of the person custom field that holds the external ID |
 | `familyExternalIdField` | `ext-id` | Name of the family custom field that holds the external ID |
-| `excludedGroupName` | empty | Exact name of a ChurchCRM group whose members (technical accounts…) are never returned or editable |
+| `excludedGroupName` | empty | Exact name of a ChurchCRM group whose members (technical accounts…) are never returned or editable (two exceptions for payments, see below) |
 
 Both fields must be created in ChurchCRM (type "Text Field (50 char)"),
 with Admin security so that they stay hidden. The plugin finds them
@@ -81,6 +81,12 @@ are all excluded is not listed. If the configured group does not exist (or if tw
 groups have that name), the routes answer `503` rather than returning
 records that should have been hidden. Settings are erased when the
 plugin is uninstalled: enter them again after each upgrade.
+
+Two exceptions, both behind the Finance permission, let payouts be credited to a technical
+account:
+
+- `GET /excluded-persons` lists the members of the group, by `id` and `name` only;
+- `POST /payments` accepts one of them as `personId`, and `GET /payments` returns that `personId`.
 
 ## Idempotent creation
 
@@ -159,7 +165,7 @@ without the received value.
 ```json
 { "success": true, "count": 1, "items": [ {
   "key": "cash|0|3|1|2026-12-03", "id": 10, "date": "2026-12-03", "familyId": 3,
-  "method": "CASH", "checkNumber": null, "total": 100,
+  "personId": 12, "method": "CASH", "checkNumber": null, "total": 100,
   "lines": [
     { "id": 10, "fundId": 1, "amount": 61.37, "comment": "" },
     { "id": 11, "fundId": 2, "amount": 38.63, "comment": "" }
@@ -171,6 +177,9 @@ without the received value.
   payment: `key` is that GroupKey, `id` the smallest `plg_plgID` of the group, `lines` one entry
   per row (sorted by `id`), `total` the sum of the amounts rounded to 2 decimals.
 - `familyId` is an integer, or `null` for a payment with no family.
+- `personId` is the person the payment is credited to (`plg_PerID`), an integer, or `null` when it
+  is credited to no person, for any payment, created by the route or not. It is returned for a
+  person of the excluded group too.
 - `method` is ChurchCRM's code (`CASH`, `CHECK`, `BANKDRAFT`, `CREDITCARD`).
 - `checkNumber` is text, without leading zeros (ChurchCRM stores an integer), or `null` when there
   is none (a stored `0` is none), for any payment, created by the route or not. It is the number of
@@ -193,7 +202,8 @@ Finance permission (`403` otherwise, checked before the body is read). Body (JSO
 |---|---|---|
 | `externalId` | yes | 1 to 50 characters from `A-Z a-z 0-9 _ -` |
 | `date` | yes | real `YYYY-MM-DD` date |
-| `familyId` | yes | ID of an existing family, or `null` for a payment without family |
+| `personId` | no | ID of an existing person the payment is credited to, see "Person" |
+| `familyId` | yes, unless `personId` is sent | without `personId`: ID of an existing family, or `null` for a payment without family. With it: see "Person" |
 | `method` | yes | `CASH`, `CHECK` or `BANKDRAFT` |
 | `checkNumber` | no, `CHECK` only | **text** of 1 to 16 digits (`0` to `9`), not only zeros; leading zeros are dropped. Required by ChurchCRM's rule, see "Check number" |
 | `fundId` | one fund form | ID of an existing donation fund (active or not) |
@@ -213,6 +223,25 @@ Send `fundId` and `amount` (one fund) **or** `lines` (several funds), never both
   "method": "BANKDRAFT", "comment": "donor:42",
   "lines": [ { "fundId": 1, "amount": "80.00" }, { "fundId": 2, "amount": "40.00" } ] }
 ```
+
+- **Person.** A payment can be credited to a person; its family follows.
+
+  | Body | Effect |
+  |---|---|
+  | no `personId` | `familyId` is required (`null` allowed), the payment is credited to no person |
+  | `personId` integer, no `familyId` | credited to the person, with the family they have (or none) |
+  | `personId` integer and `familyId` | `familyId` must be the person's family (`null` if they have none), else `422`, `fields.personId` = `"not in this family"` (any other value, an unknown family included) |
+  | `personId` unknown, `null` or not a JSON integer | `422`, `fields.personId` = `"existing person ID expected"` |
+
+  A person of the excluded group is accepted: this is the documented exception, for payouts.
+  `personId` and the family are written on every row. If the person changes family between the
+  reading of the request and the write, the route answers `500` and writes nothing: the next try
+  reads the new family (without `familyId`, the same request passes).
+
+  ```json
+  { "externalId": "payout-2026-12-0007", "date": "2026-12-03", "personId": 4,
+    "method": "BANKDRAFT", "fundId": 1, "amount": "100.00" }
+  ```
 
 - **Several funds.** One ChurchCRM row per line, all under the same GroupKey, with the same
   date, family, method and `comment` on every row. `GET /payments` returns the payment under that
@@ -244,8 +273,11 @@ Send `fundId` and `amount` (one fund) **or** `lines` (several funds), never both
 - The same request again: `200`, the same `key`, `created: false`, nothing new is written (no row,
   no link, no hook).
 - The same request again with the lines in another order is the same request: `200`, `created: false`.
-- The same `externalId` with another date, family, method, check number (or none), comment, fund,
-  amount or number of lines: `409`, nothing changed. This includes a payment created with one fund and replayed with `lines`
+- The same `externalId` with another person (with and without `personId` included), date, family,
+  method, check number (or none), comment, fund, amount or number of lines: `409`, nothing changed.
+  `familyId` is compared only when it is sent: a `personId` request without it still matches after
+  the person changed family. (A `familyId` that is sent must first be the person's current family,
+  so the former one is a `422`.) This includes a payment created with one fund and replayed with `lines`
   (or the other way round). The same goes for a payment edited in ChurchCRM since its creation: the
   stored payment is the reference, a replay of the original request no longer matches it. A
   payment **deleted** in ChurchCRM since its creation is a `409` as well (nothing left to match),
@@ -264,12 +296,15 @@ Send `fundId` and `amount` (one fund) **or** `lines` (several funds), never both
 - **Check number.** `checkNumber` is written to ChurchCRM's `plg_CheckNo` on every row of the
   payment. ChurchCRM's own rules apply to a new payment (a replay is answered from the link first,
   so its own rows are not a duplicate):
-  - One number per family, at any date (`FinancialService::locateFamilyCheck()`), whether the first
-    check was entered through this route or in ChurchCRM (a pledge row with that number counts too:
-    it is ChurchCRM's rule). The refusal is a `422` with exactly
+  - One number per family, at any date (`FinancialService::locateFamilyCheck()`), and, for a
+    payment with `personId`, one number per person: a row with that number for the same family
+    **or** the same person refuses it, whether the first check was entered through this route or in
+    ChurchCRM (a pledge row with that number counts too: it is ChurchCRM's rule). The person rule
+    covers a person without family, or who changed family. The refusal is a `422` with exactly
     `{ "success": false, "error": "Invalid data", "fields": { "checkNumber": "already recorded for this family" } }`;
-    nothing is written, no hook fires. A calling application can rely on this text. The same number
-    is accepted for another family, and for a payment without family (`familyId: null`).
+    nothing is written, no hook fires. A calling application can rely on this text, which is the
+    same for a person. The same number is accepted for another family, for another person without
+    family, and for a payment with neither (`familyId: null`, no `personId`).
   - Without `checkNumber` (`FinancialService::validateChecks()`): with ChurchCRM's
     `bRequireCheckNumber` setting on (its default), a `CHECK` payment is refused with `422` and exactly
     `{ "success": false, "error": "Invalid data", "fields": { "checkNumber": "check number required by this ChurchCRM for a CHECK payment" } }`;
@@ -286,7 +321,8 @@ Send `fundId` and `amount` (one fund) **or** `lines` (several funds), never both
   under a MySQL named lock (`GET_LOCK`, name `sha1(lowercase(externalId))`, 10 seconds) and in one
   transaction with the link; the lock is always released. Two simultaneous requests with the same
   `externalId` create one payment: one answers `201`, the other `200`. A check with a number and a
-  family takes a second lock (name `sha1('check|<familyId>|<number>')`), so two simultaneous
+  family takes a second lock (name `sha1('check|<familyId>|<number>')`), or, for a person without
+  family, `sha1('check|person|<personId>|<number>')`, so two simultaneous
   requests with different `externalId` record it once: one answers `201`, the other `422`. Either
   lock not obtained within 10 seconds: `503`, nothing created, retry the same request. ChurchCRM's
   own screens do not take these locks.
@@ -305,6 +341,22 @@ Finance permission (`403` otherwise).
 ```json
 { "success": true, "count": 1, "items": [ { "id": 1, "name": "General", "active": true } ] }
 ```
+
+### `GET /excluded-persons`
+
+The members of the excluded group, so that the calling application can choose the person its
+payouts are credited to. Needs the Finance permission (`403` otherwise).
+
+```json
+{ "success": true, "group": "Technical accounts", "count": 1,
+  "items": [ { "id": 4, "name": "Tech Account" } ] }
+```
+
+- `group` is the configured `excludedGroupName`.
+- `name` is the first name then the last name, surrounding spaces removed, `""` when the record
+  has neither. Sorted by `name` ignoring case, then `id`. No other field.
+- No group configured: `group` is `""` and `items` is empty.
+- Configured group not found, or two groups with that name: `503`.
 
 ### `GET /persons/custom/{code}`
 
@@ -573,7 +625,7 @@ Body: `{ "success": false, "error": "…", "fields": { "email": "invalid format"
 | `422` | Validation, unknown field, no field sent |
 | `500` | Internal error (`"Internal error"`, details in the ChurchCRM log) |
 | `501` | Envelope routes on a ChurchCRM before 7.9.2 |
-| `503` | Plugin not configured (external ID field missing or duplicated); `POST /payments`: lock not obtained within 10 seconds |
+| `503` | Plugin not configured (external ID field missing or duplicated); excluded group not found or duplicated, on a route that depends on it (`GET /excluded-persons` included); `POST /payments`: lock not obtained within 10 seconds |
 
 An unknown JSON field gives `422`: a typo must not go through
 silently.
@@ -584,7 +636,8 @@ silently.
   only field names. Only exception: `GET …/custom`, which
   returns the values the account is allowed to read, `GET /persons/custom/{code}`, which
   returns one field for every person, `GET /payments`, which returns amounts, comments and
-  check numbers (Finance permission), and `GET /envelopes`, which returns envelope numbers, a
+  check numbers (Finance permission), `GET /excluded-persons`, which returns the names of the
+  excluded group (Finance permission), and `GET /envelopes`, which returns envelope numbers, a
   donor identifier (Finance permission). `POST /payments` never echoes what it received, except that
   the key of a check starts with its number.
 - The plugin's logs only contain the route, the method and the
@@ -629,8 +682,8 @@ change the base URL in the calling application, then uninstall
 Syntax: `php -l` with PHP 8.4 (version required by ChurchCRM 7.9.0), for
 example with `docker run --rm -v "$PWD":/app -w /app php:8.4-cli php -l …`.
 
-Finance routes (`/payments` read and create, `/funds`, `/persons/custom/{code}`): `scripts/test-finance-routes.sh`
-calls them with `curl`, one scenario per criterion (including simultaneous requests and the lock), on a disposable ChurchCRM 7.9.0 instance
+Finance routes (`/payments` read and create, `/funds`, `/excluded-persons`, `/persons/custom/{code}`): `scripts/test-finance-routes.sh`
+calls them with `curl`, one scenario per criterion (including simultaneous requests and the lock), on a disposable ChurchCRM 7.9.0 or later instance
 with fictional data (see the header of the script for the environment; `seed` creates the
 accounts, fields and funds). The hook scenarios also need the test-only plugin of
 `tests/hook-probe/` (never released) installed on that instance. It writes to the database: never run it on a real instance.

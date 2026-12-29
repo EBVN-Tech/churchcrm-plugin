@@ -31,7 +31,7 @@ or update them from an external application. Custom Routes adds what is missing,
 | 🔁 **Idempotent creation** | `POST` requires an `externalId`: retrying after a network failure does not create a duplicate. |
 | ✏️ **Partial update** | `PATCH` only writes the fields sent. An unknown field gives `422`, never a silent omission. |
 | 🔐 **ChurchCRM permissions** | `x-api-key` key, permissions of the key's account, security of each custom field. |
-| 🙈 **Excluded group** | Technical accounts in a configured group are never returned or editable. |
+| 🙈 **Excluded group** | Technical accounts in a configured group are never returned or editable, except to credit them a payment (Finance permission). |
 | 🧾 **History kept** | Records are written through the Propel models: ChurchCRM history notes and hooks included. |
 
 ## 🚀 Quick start
@@ -67,9 +67,10 @@ Base: `/plugins/custom-routes`. Fields, responses and errors in detail: [`docs/S
 | `PATCH` | `/{person,family}/{id}/custom` | writes custom fields | EditRecords + security of each field |
 | `PATCH` | `/person/{id}/properties` | sets or removes "Do not contact" (email, SMS) | EditRecords |
 | `PATCH` | `/person/{id}/note/{noteId}` | replaces the text of a public note, whoever wrote it | EditRecords |
-| `GET` | `/payments?from=YYYY-MM-DD` | payments since a date, one element per payment (several fund lines), with its `checkNumber` and the `externalId` the route was given | Finance |
-| `POST` | `/payments` | creates a payment once per `externalId`, over one fund (`fundId`, `amount`) or 2 to 10 (`lines`) (the response carries the key ChurchCRM generated; same request again: same payment, `409` if the content differs; a `CHECK` payment takes a `checkNumber`, recorded once per family, and is refused without one when ChurchCRM requires it; the key of a check carries its number: do not log it or put it in a URL) | Finance |
+| `GET` | `/payments?from=YYYY-MM-DD` | payments since a date, one element per payment (several fund lines), with its `personId`, its `checkNumber` and the `externalId` the route was given | Finance |
+| `POST` | `/payments` | creates a payment once per `externalId`, credited to a family (`familyId`) or a person (`personId`), over one fund (`fundId`, `amount`) or 2 to 10 (`lines`) (the response carries the key ChurchCRM generated; same request again: same payment, `409` if the content differs; a `CHECK` payment takes a `checkNumber`, recorded once per family and per person, and is refused without one when ChurchCRM requires it; the key of a check carries its number: do not log it or put it in a URL) | Finance |
 | `GET` | `/funds` | donation funds, active or not | Finance |
+| `GET` | `/excluded-persons` | the excluded group and its members, `id` and `name` only, to choose who payouts are credited to | Finance |
 | `GET` | `/persons/custom/{code}` | one person custom field for every person where it is filled | security of the field |
 | `GET` | `/envelopes` | every donation envelope number with its person or family, and the highest one (ChurchCRM 7.9.2+) | Finance |
 | `PUT` | `/person/{id}/envelope` | sets or removes a person's envelope number, under ChurchCRM's uniqueness rules (ChurchCRM 7.9.2+) | Finance + EditRecords |
@@ -100,7 +101,7 @@ administrator, so a service account cannot correct a note typed in ChurchCRM its
 |---|---|---|
 | `personExternalIdField` | `ext-id` | person custom field that holds the external ID |
 | `familyExternalIdField` | `ext-id` | family custom field that holds the external ID |
-| `excludedGroupName` | empty | group whose members are never returned or editable |
+| `excludedGroupName` | empty | group whose members are never returned or editable, with two exceptions for Finance accounts: `/excluded-persons` lists their `id` and `name`, and `/payments` accepts and returns them as `personId` |
 
 A field or group that is not found, or duplicated, makes the routes that depend on it
 answer `503`: no write without an external ID, no record that should have been hidden.

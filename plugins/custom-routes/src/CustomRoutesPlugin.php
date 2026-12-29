@@ -62,7 +62,10 @@ class CustomRoutesPlugin extends AbstractPlugin
         return CustomFields::codeByName($kind, $name);
     }
 
-    /** Name of the ChurchCRM group whose members are never returned (empty: none). */
+    /**
+     * Name of the ChurchCRM group whose members are never returned (empty: none),
+     * except by the excluded-persons route and as the personId of a payment.
+     */
     public function getExcludedGroupName(): string
     {
         return trim($this->getConfigValue('excludedGroupName'));

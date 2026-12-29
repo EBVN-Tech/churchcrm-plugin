@@ -24,7 +24,7 @@ if ($plugin === null) {
     return;
 }
 $controller = new SyncController($plugin);
-$finance = new FinanceController();
+$finance = new FinanceController($plugin);
 $envelopes = new EnvelopeController($plugin);
 
 /**
@@ -136,6 +136,12 @@ $app->post('/custom-routes/payments', function (Request $request, Response $resp
 
 $app->get('/custom-routes/funds', function (Request $request, Response $response) use ($finance, $respond): Response {
     return $respond($request, $response, fn () => $finance->funds());
+});
+
+// Members of the excluded group, id and name only (Finance permission): the one
+// place they are listed, to choose who payouts are credited to.
+$app->get('/custom-routes/excluded-persons', function (Request $request, Response $response) use ($finance, $respond): Response {
+    return $respond($request, $response, fn () => $finance->excludedPersons());
 });
 
 // Donation envelope numbers (ChurchCRM 7.9.2 or later): every number with its
