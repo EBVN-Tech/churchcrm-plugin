@@ -102,6 +102,28 @@ class RecordList
     }
 
     /**
+     * Identifier and name (first then last name, trimmed) of these persons, sorted
+     * by name ignoring case, then identifier.
+     *
+     * @param int[] $ids
+     *
+     * @return list<array{id: int, name: string}>
+     */
+    public static function names(array $ids): array
+    {
+        $rows = [];
+        foreach (PersonQuery::create()->filterById($ids)->find() as $person) {
+            $rows[] = [
+                'id' => (int) $person->getId(),
+                'name' => trim(trim((string) $person->getFirstName()) . ' ' . trim((string) $person->getLastName())),
+            ];
+        }
+        usort($rows, fn (array $a, array $b) => [mb_strtolower($a['name']), $a['id']] <=> [mb_strtolower($b['name']), $b['id']]);
+
+        return $rows;
+    }
+
+    /**
      * IDs of the members of the named group, or [] if the name is empty.
      *
      * @return int[]|null null if a name is set but no group has it

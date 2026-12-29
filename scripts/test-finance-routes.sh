@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Behavior tests for GET /payments, POST /payments, GET /funds and GET /persons/custom/{code}.
+# Behavior tests for GET /payments, POST /payments, GET /funds, GET /excluded-persons and
+# GET /persons/custom/{code}.
 #
 #   scripts/test-finance-routes.sh seed    # once: fictional accounts, fields, funds
 #   scripts/test-finance-routes.sh         # runs the scenarios
 #
-# Run it ONLY against a disposable ChurchCRM 7.9.0 test instance (for example
-# a local Docker one) with the custom-routes plugin enabled. It writes to the
+# Run it ONLY against a disposable ChurchCRM 7.9.0 or later test instance
+# (for example a local Docker one) with the custom-routes plugin enabled. It writes to the
 # database: "seed" adds records, a run replaces every payment (and drops the plugin's
 # payment link table, created again on first use), then creates some.
 #
@@ -47,14 +48,30 @@ INSERT INTO family_custom_master (fam_custom_Order, fam_custom_Field, fam_custom
     VALUES (1, 'c1', 'ext-id', NULL, 2, 3);
 INSERT INTO family_fam (fam_ID, fam_Name, fam_DateEntered) VALUES (1, 'Testfamily A', NOW()), (2, 'Testfamily B', NOW());
 INSERT INTO person_per (per_ID, per_FirstName, per_LastName, per_fam_ID, per_fmr_ID, per_cls_ID, per_DateEntered) VALUES
-    (2, 'Svc', 'Finance', 0, 0, 1, NOW()), (3, 'Svc', 'Nofinance', 0, 0, 1, NOW()), (4, 'Tech', 'Account', 0, 0, 1, NOW()),
+    (2, 'Svc', 'Finance', DEFAULT, 0, 1, NOW()), (3, 'Svc', 'Nofinance', DEFAULT, 0, 1, NOW()), (4, 'Tech', 'Account', DEFAULT, 0, 1, NOW()),
     (5, 'Alice', 'Donor', 1, 1, 1, NOW()), (6, 'Bob', 'Donor', 2, 1, 1, NOW()), (7, 'Carol', 'Empty', 2, 2, 1, NOW());
 -- Person 4 is in the excluded group and has a donor number: it must not be returned.
 INSERT INTO person_custom (per_ID, c7) VALUES (5, '0042'), (6, '17'), (7, NULL), (4, '9999');
 INSERT INTO user_usr (usr_per_ID, usr_UserName, usr_apiKey, usr_Finance, usr_AddRecords, usr_EditRecords, usr_NeedPasswordChange)
     VALUES (2, 'svc-fin', 'kl40-fin-key', 1, 1, 1, 0), (3, 'svc-nofin', 'kl40-nofin-key', 0, 1, 1, 0);
+-- Since ChurchCRM 7.9.1 the column holds the SHA-256 of the key.
+SET @hash = IF((SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE()
+    AND table_name = 'user_usr' AND column_name = 'usr_apiKeyPrefix') = 0, 'DO 0',
+    'UPDATE user_usr SET usr_apiKey = SHA2(usr_apiKey, 256) WHERE usr_per_ID IN (2, 3)');
+PREPARE hash_keys FROM @hash;
+EXECUTE hash_keys;
+-- For payments credited to a person: two more members of family 1 (8, 11) and two persons
+-- without a family (9, 10). DEFAULT is "no family" (0 before ChurchCRM 7.9.3, NULL since).
+INSERT INTO person_per (per_ID, per_FirstName, per_LastName, per_fam_ID, per_fmr_ID, per_cls_ID, per_DateEntered) VALUES
+    (8, 'Dana', 'Donor', 1, 2, 1, NOW()), (9, 'Erin', 'Solo', DEFAULT, 0, 1, NOW()), (10, 'Finn', 'Solo', DEFAULT, 0, 1, NOW()),
+    (11, 'Gail', 'Mover', 1, 3, 1, NOW());
+-- More excluded persons: a first name only with spaces around it, no name at all, a namesake of
+-- 4, alone in family 3.
+INSERT INTO family_fam (fam_ID, fam_Name, fam_DateEntered) VALUES (3, 'Techfamily', NOW());
+INSERT INTO person_per (per_ID, per_FirstName, per_LastName, per_fam_ID, per_fmr_ID, per_cls_ID, per_DateEntered) VALUES
+    (12, '  alpha bot ', '', DEFAULT, 0, 1, NOW()), (13, '', '', DEFAULT, 0, 1, NOW()), (14, 'Tech', 'Account', 3, 1, 1, NOW());
 INSERT INTO group_grp (grp_ID, grp_Name, grp_Type, grp_RoleListID) VALUES (1, 'Technical accounts', 0, 0);
-INSERT INTO person2group2role_p2g2r (p2g2r_per_ID, p2g2r_grp_ID, p2g2r_rle_ID) VALUES (4, 1, 1);
+INSERT INTO person2group2role_p2g2r (p2g2r_per_ID, p2g2r_grp_ID, p2g2r_rle_ID) VALUES (4, 1, 1), (12, 1, 1), (13, 1, 1), (14, 1, 1);
 UPDATE donationfund_fun SET fun_Name = 'General' WHERE fun_ID = 1;
 INSERT INTO donationfund_fun (fun_ID, fun_Active, fun_Name, fun_Description, fun_Order)
     VALUES (2, 'true', 'Missions', '', 2), (3, 'false', 'Archive', '', 3);
@@ -151,8 +168,8 @@ done
 # --- Payments ---
 get "$FIN_KEY" '/payments?from=2026-12-01'
 ok 'payments: one element per group key, sorted by date then id' '[.items[].key] == ["k2", "k1", "k5"]'
-ok 'payments: element shape (key, id, date, familyId, method, checkNumber, total, lines, externalId)' \
-    '.items[0] == {key: "k2", id: 12, date: "2026-12-01", familyId: null, method: "CHECK", checkNumber: null, total: 25, lines: [{id: 12, fundId: 1, amount: 25, comment: ""}], externalId: null}'
+ok 'payments: element shape (key, id, date, familyId, personId, method, checkNumber, total, lines, externalId)' \
+    '.items[0] == {key: "k2", id: 12, date: "2026-12-01", familyId: null, personId: null, method: "CHECK", checkNumber: null, total: 25, lines: [{id: 12, fundId: 1, amount: 25, comment: ""}], externalId: null}'
 ok 'payments: key, id and fundId are present in every element and line' \
     'all(.items[]; has("key") and has("id") and (.lines | all(has("fundId") and has("id"))))'
 ok 'payments: a payment split over two funds is one element with two lines, total is their sum' \
@@ -561,7 +578,8 @@ SQL
 post "$FIN_KEY" /payments "$(payload_lines kl152-ten '| .lines = [range(1; 11) | {fundId: ., amount: "1.00"}]')"
 status_is 'POST /payments lines: ten lines over ten funds: 201' 201
 expect_eq 'POST /payments lines: ten rows' "$(rows_of kl152-ten)" 10
-sql <<<"DELETE FROM donationfund_fun WHERE fun_ID > 3" || { echo "FAIL: cannot remove funds 4 to 10"; exit 1; }
+# The rows first: since ChurchCRM 7.9.3 a fund with payments cannot be deleted.
+sql <<<"DELETE FROM pledge_plg WHERE plg_fundID > 3; DELETE FROM donationfund_fun WHERE fun_ID > 3" || { echo "FAIL: cannot remove funds 4 to 10"; exit 1; }
 
 # Permission: checked before anything is read or written.
 BEFORE_ROWS="$(all_rows)"
@@ -756,6 +774,229 @@ case422check 'sent with BANKDRAFT' 'only for a CHECK payment' 3330001 '| .method
 expect_eq 'check number: refused requests wrote nothing' "$(all_rows)" "$BEFORE_ROWS"
 sql <<<"DELETE FROM config_cfg WHERE cfg_name = 'bRequireCheckNumber'" || { echo "FAIL: cannot reset bRequireCheckNumber"; exit 1; }
 
+# --- POST /payments with personId: a payment credited to a person (KL-293) ---
+FAMILY_MESSAGE='not in this family'
+PERSON_MESSAGE='existing person ID expected'
+# person_payload <externalId> <personId as JSON> [jq filter]: the valid body with personId and no familyId.
+person_payload() { payload "$1" "| del(.familyId) | .personId = $2 ${3:-}"; }
+# person_check <externalId> <personId> <checkNumber> [jq filter]
+person_check() { person_payload "$1" "$2" "| .method = \"CHECK\" | .checkNumber = \"$3\" ${4:-}"; }
+# credit_of <externalId>: "person/family" of every row of the linked payment.
+credit_of() { sqlval "SELECT GROUP_CONCAT(CONCAT(IFNULL(plg_PerID, 'null'), '/', IFNULL(plg_FamID, 'null')) ORDER BY plg_plgID) FROM pledge_plg WHERE plg_GroupKey = BINARY '$(link_key "$1")'"; }
+# read_as <externalId>: [personId, familyId] of that payment in GET /payments, as JSON.
+read_as() { get "$FIN_KEY" '/payments?from=2025-01-01'; printf '%s' "$BODY" | jq -c '.items[] | select(.externalId == "'"$1"'") | [.personId, .familyId]'; }
+# move_to <personId> <familyId or DEFAULT>: the person changes family in ChurchCRM.
+move_to() { sql <<<"UPDATE person_per SET per_fam_ID = $2 WHERE per_ID = $1" || { echo "FAIL: cannot move person $1"; exit 1; }; }
+
+# personId alone: the person, and the family they have.
+post "$FIN_KEY" /payments "$(person_payload kl293-alone 5)"
+status_is 'person: personId alone: 201' 201
+KEY_P="$(printf '%s' "$BODY" | jq -r '.key')"
+expect_eq 'person: the row is credited to the person and their family' "$(credit_of kl293-alone)" '5/1'
+expect_eq 'person: GET /payments returns the person and their family' "$(read_as kl293-alone)" '[5,1]'
+
+# A person without family.
+post "$FIN_KEY" /payments "$(person_payload kl293-solo 9)"
+status_is 'person: a person without family: 201' 201
+expect_eq 'person: the row has the person and no family' "$(credit_of kl293-solo)" '9/null'
+expect_eq 'person: GET /payments returns personId and familyId null' "$(read_as kl293-solo)" '[9,null]'
+
+# familyId sent with personId: it must be the person's family.
+post "$FIN_KEY" /payments "$(person_payload kl293-own 5 '| .familyId = 1')"
+status_is 'person: personId with their own family: 201' 201
+expect_eq 'person: with their own family, credited to both' "$(credit_of kl293-own)" '5/1'
+post "$FIN_KEY" /payments "$(person_payload kl293-ownnull 9 '| .familyId = null')"
+status_is 'person: a person without family with familyId null: 201' 201
+BEFORE_ROWS="$(all_rows)"
+BEFORE_LINKS="$(all_links)"
+for case in '5 2' '5 null' '9 1' '5 986' '5 "1"'; do
+    post "$FIN_KEY" /payments "$(person_payload kl293-wrong "${case% *}" "| .familyId = ${case#* }")"
+    status_is "person: personId ${case% *} with familyId ${case#* }: 422" 422
+    ok "person: personId ${case% *} with familyId ${case#* }: fixed message on personId only" \
+        '. == {success: false, error: "Invalid data", fields: {personId: "'"$FAMILY_MESSAGE"'"}}'
+done
+
+# personId that is not an existing person.
+for person in 987654 null '"5"' 4.5 0 -5 true '"zz-person-needle"' '[5]'; do
+    post "$FIN_KEY" /payments "$(person_payload kl293-wrong "$person")"
+    status_is "person: personId $person: 422" 422
+    ok "person: personId $person: fixed message on personId only, value not echoed" \
+        '. == {success: false, error: "Invalid data", fields: {personId: "'"$PERSON_MESSAGE"'"}}'
+done
+post "$FIN_KEY" /payments "$(person_payload kl293-wrong 987654 '| .familyId = 986')"
+ok 'person: unknown person and unknown family: both fields are named' \
+    '.fields == {personId: "'"$PERSON_MESSAGE"'", familyId: "existing family ID, or null, expected"}'
+expect_eq 'person: the refused requests wrote no row and no link' "$(all_rows)-$(all_links)" "$BEFORE_ROWS-$BEFORE_LINKS"
+post "$NOFIN_KEY" /payments "$(person_payload kl293-nofin 987654)"
+status_is 'person: without the Finance permission: 403 before the person is looked up' 403
+
+# A person of the excluded group is accepted: payouts are credited to one.
+post "$FIN_KEY" /payments "$(person_payload kl293-excluded 4)"
+status_is 'person: a person of the excluded group: 201' 201
+expect_eq 'person: GET /payments returns the excluded person' "$(read_as kl293-excluded)" '[4,null]'
+post "$FIN_KEY" /payments "$(person_payload kl293-excluded-family 14)"
+status_is 'person: a person of the excluded group who has a family: 201' 201
+expect_eq 'person: GET /payments returns the excluded person and their family' "$(read_as kl293-excluded-family)" '[14,3]'
+
+# Without personId: no person is written or returned.
+post "$FIN_KEY" /payments "$(payload kl293-family)"
+status_is 'person: without personId: 201' 201
+expect_eq 'person: without personId the row has no person' "$(credit_of kl293-family)" 'null/1'
+expect_eq 'person: without personId GET /payments returns personId null' "$(read_as kl293-family)" '[null,1]'
+
+# Replay: the person is part of the content.
+BEFORE_ROWS="$(all_rows)"
+BEFORE_LINKS="$(all_links)"
+post "$FIN_KEY" /payments "$(person_payload kl293-alone 5)"
+status_is 'person replay: the same request again: 200' 200
+ok 'person replay: same key, created false' '. == {success: true, key: "'"$KEY_P"'", created: false}'
+post "$FIN_KEY" /payments "$(person_payload kl293-alone 5 '| .familyId = 1')"
+status_is "person replay: the same request with the person's family added: 200" 200
+for change in '8' '8 | .familyId = 1'; do
+    post "$FIN_KEY" /payments "$(person_payload kl293-alone "$change")"
+    status_is "person replay: another person ($change): 409" 409
+done
+post "$FIN_KEY" /payments "$(payload kl293-alone)"
+status_is 'person replay: a payment with a person replayed without one: 409' 409
+post "$FIN_KEY" /payments "$(person_payload kl293-family 5)"
+status_is 'person replay: a payment without a person replayed with one: 409' 409
+
+# The person changes family after the creation: the request without familyId still matches.
+move_to 5 2
+post "$FIN_KEY" /payments "$(person_payload kl293-alone 5)"
+status_is 'person replay: after the person changed family: 200' 200
+ok 'person replay: after the family change: same key, created false' '. == {success: true, key: "'"$KEY_P"'", created: false}'
+post "$FIN_KEY" /payments "$(person_payload kl293-alone 5 '| .familyId = 2')"
+status_is 'person replay: a familyId that is sent is compared with the stored one: 409' 409
+move_to 5 1
+expect_eq 'person replay: nothing was written' "$(all_rows)-$(all_links)-$(credit_of kl293-alone)" "$BEFORE_ROWS-$BEFORE_LINKS-5/1"
+
+# One check number per family AND per person.
+post "$FIN_KEY" /payments "$(person_check kl293-ck-a 5 7700001)"
+status_is 'person check: first check of a person with a family: 201' 201
+BEFORE_ROWS="$(all_rows)"
+post "$FIN_KEY" /payments "$(person_check kl293-ck-b 8 7700001)"
+status_is 'person check: the same number for another person of the family: 422' 422
+ok 'person check: another person of the family: the exact body' ". == $DUP_BODY"
+post "$FIN_KEY" /payments "$(check_payload kl293-ck-c 7700001)"
+status_is 'person check: the same number for that family without a person: 422' 422
+expect_eq 'person check: the family duplicates wrote nothing' "$(all_rows)" "$BEFORE_ROWS"
+post "$FIN_KEY" /payments "$(check_payload kl293-ck-d 7700002)"
+post "$FIN_KEY" /payments "$(person_check kl293-ck-e 5 7700002)"
+status_is 'person check: a number recorded for the family without a person: 422 for its person' 422
+
+post "$FIN_KEY" /payments "$(person_check kl293-ck-f 9 7700003)"
+status_is 'person check: first check of a person without family: 201' 201
+BEFORE_ROWS="$(all_rows)"
+post "$FIN_KEY" /payments "$(person_check kl293-ck-g 9 0007700003 '| .date = "2025-01-09"')"
+status_is 'person check: the same number again for a person without family: 422' 422
+ok 'person check: a person without family: the exact body' ". == $DUP_BODY"
+expect_eq 'person check: the duplicate wrote nothing' "$(all_rows)" "$BEFORE_ROWS"
+post "$FIN_KEY" /payments "$(person_check kl293-ck-f 9 7700003)"
+status_is 'person check: the replay of that check is not a duplicate: 200' 200
+post "$FIN_KEY" /payments "$(person_check kl293-ck-h 10 7700003)"
+status_is 'person check: the same number for another person without family: 201' 201
+
+post "$FIN_KEY" /payments "$(person_check kl293-ck-i 11 7700004)"
+status_is 'person check: check of a person who will change family: 201' 201
+move_to 11 2
+post "$FIN_KEY" /payments "$(person_check kl293-ck-j 11 7700004)"
+status_is 'person check: the same number for the same person in another family: 422' 422
+ok 'person check: same person, other family: the exact body' ". == $DUP_BODY"
+move_to 11 1
+
+# Two requests at once for one check of a person without family.
+for number in 7710001 7710002 7710003 7710004 7710005; do
+    for i in 1 2; do
+        (curl -sS -m 40 -o /dev/null -w '%{http_code}' -X POST -H "x-api-key: $FIN_KEY" -H 'Content-Type: application/json' \
+            --data "$(person_check "kl293-race$number-$i" 9 "$number")" "$CRM_URL/plugins/custom-routes/payments" >"$PAYTMP/p$number-$i") &
+    done
+    wait
+    expect_eq "person check: two simultaneous requests for check $number without family answer one 201 and one 422" \
+        "$(cat "$PAYTMP/p$number-1" <(echo) "$PAYTMP/p$number-2" <(echo) | sort | tr '\n' ' ')" '201 422 '
+    expect_eq "person check: check $number is recorded once" "$(sqlval "SELECT COUNT(*) FROM pledge_plg WHERE plg_CheckNo = $number")" 1
+done
+PERSON_LOCK="$(sqlval "SELECT SHA1('check|person|9|7720001')")"
+(sql <<<"SELECT GET_LOCK('$PERSON_LOCK', 0); SELECT SLEEP(15)" >/dev/null) &
+sleep 2
+post "$FIN_KEY" /payments "$(person_check kl293-locked 9 7720001)"
+status_is 'person check: check lock of a person without family not obtained: 503' 503
+wait
+expect_eq 'person check: nothing created while the check was locked' "$(links_of kl293-locked)" 0
+
+# The person changes family between the reading of the request and the writing: nothing is written.
+# The externalId lock holds the request back while the person moves.
+# moved_while_waiting <externalId> <body> <personId> <new family>: sets STATUS.
+moved_while_waiting() {
+    local lock
+    lock="$(sqlval "SELECT SHA1(LOWER('$1'))")"
+    (sql <<<"SELECT GET_LOCK('$lock', 0); SELECT SLEEP(6)" >/dev/null) &
+    sleep 1
+    (curl -sS -m 40 -o /dev/null -w '%{http_code}' -X POST -H "x-api-key: $FIN_KEY" -H 'Content-Type: application/json' \
+        --data "$2" "$CRM_URL/plugins/custom-routes/payments" >"$PAYTMP/moved") &
+    sleep 2
+    move_to "$3" "$4"
+    wait
+    STATUS="$(cat "$PAYTMP/moved")"
+    BODY=''
+}
+BEFORE_ROWS="$(all_rows)"
+moved_while_waiting kl293-moved "$(person_payload kl293-moved 11)" 11 2
+status_is 'person moved during the request (family to family): 500' 500
+moved_while_waiting kl293-joined "$(person_payload kl293-joined 9)" 9 1
+status_is 'person joined a family during the request: 500' 500
+expect_eq 'person moved: no row and no link' "$(all_rows)-$(links_of kl293-moved)-$(links_of kl293-joined)" "$BEFORE_ROWS-0-0"
+post "$FIN_KEY" /payments "$(person_payload kl293-joined 9)"
+status_is 'person moved: the next try passes: 201' 201
+expect_eq 'person moved: with the new family' "$(credit_of kl293-joined)" '9/1'
+move_to 9 DEFAULT
+move_to 11 1
+
+# Lines: the person on every row.
+post "$FIN_KEY" /payments "$(payload_lines kl293-lines '| del(.familyId) | .personId = 5')"
+status_is 'person lines: 201' 201
+expect_eq 'person lines: the person and family on every row' "$(credit_of kl293-lines)" '5/1,5/1'
+post "$FIN_KEY" /payments "$(payload_lines kl293-lines '| del(.familyId) | .personId = 5')"
+status_is 'person lines: replay: 200' 200
+
+# A payment entered outside the route.
+sql <<'SQL' || { echo "FAIL: cannot insert payments with a person"; exit 1; }
+INSERT INTO pledge_plg (plg_FamID, plg_PerID, plg_FYID, plg_date, plg_amount, plg_method, plg_comment, plg_PledgeOrPayment, plg_fundID, plg_NonDeductible, plg_GroupKey) VALUES
+ (2,    6,    36, '2026-12-08', 4.00, 'CASH', '', 'Payment', 1, 0, 'k-person'),
+ (NULL, NULL, 36, '2026-12-08', 3.00, 'CASH', '', 'Payment', 1, 0, 'k-nobody');
+SQL
+get "$FIN_KEY" '/payments?from=2026-12-08'
+ok 'person: a payment entered outside the route returns its personId' '[.items[] | select(.key == "k-person") | .personId] == [6]'
+ok 'person: a payment without a person returns personId null' '[.items[] | select(.key == "k-nobody") | has("personId") and .personId == null] == [true]'
+
+# --- GET /excluded-persons: the excluded group, for the choice of the payout person ---
+# excluded_group <name>: the plugin's excludedGroupName setting.
+excluded_group() { sql <<<"UPDATE config_cfg SET cfg_value = '$1' WHERE cfg_name = 'plugin.custom-routes.excludedGroupName'" || { echo "FAIL: cannot set excludedGroupName"; exit 1; }; }
+get "$FIN_KEY" '/excluded-persons'
+status_is 'excluded-persons: 200' 200
+ok 'excluded-persons: the group, and per person id and name only, sorted by name then id' \
+    '. == {success: true, group: "Technical accounts", count: 4, items: [{id: 13, name: ""}, {id: 12, name: "alpha bot"}, {id: 4, name: "Tech Account"}, {id: 14, name: "Tech Account"}]}'
+get "$NOFIN_KEY" '/excluded-persons'
+status_is 'excluded-persons without the Finance permission: 403' 403
+ok 'excluded-persons: the 403 names no person' '(tostring | contains("Tech")) | not'
+get "$FIN_KEY" '/persons'
+ok 'persons: the excluded persons are still not returned' '([.items[].id] | (index(4) == null) and (index(12) == null) and (index(13) == null) and (index(14) == null)) and ([.items[].id] | index(5) != null)'
+get "$FIN_KEY" '/families'
+ok 'families: a family of excluded persons only is still not returned' '[.items[].id] == [1, 2]'
+excluded_group ''
+get "$FIN_KEY" '/excluded-persons'
+status_is 'excluded-persons without a group set: 200' 200
+ok 'excluded-persons without a group set: empty group, no item' '. == {success: true, group: "", count: 0, items: []}'
+excluded_group 'zz-missing-group'
+get "$FIN_KEY" '/excluded-persons'
+status_is 'excluded-persons with a group that does not exist: 503' 503
+ok 'excluded-persons: the 503 names no person' '.success == false and ((tostring | contains("Tech Account")) | not)'
+excluded_group 'Technical accounts'
+sql <<<"INSERT INTO group_grp (grp_ID, grp_Name, grp_Type, grp_RoleListID) VALUES (2, 'Technical accounts', 0, 0)" || { echo "FAIL: cannot duplicate the group"; exit 1; }
+get "$FIN_KEY" '/excluded-persons'
+status_is 'excluded-persons with two groups of that name: 503' 503
+sql <<<"DELETE FROM group_grp WHERE grp_ID = 2" || { echo "FAIL: cannot remove the second group"; exit 1; }
+
 # --- No value in an error or in the log ---
 LOG="$(eval "$CRM_LOG" 2>/dev/null)"
 if [ -z "$LOG" ]; then
@@ -764,14 +1005,16 @@ fi
 # The test-only hook probe writes the payment key, which starts with the check number: its own
 # lines are left out of the check number search.
 OWN_LOG="$(printf '%s' "$LOG" | grep -vF 'HOOKPROBE ')"
-for number in 1234567 7654321 5550001 4440001 9999999999999999 8880001 6660001 3330001 3330002 12345678901234567; do
+for number in 1234567 7654321 5550001 4440001 9999999999999999 8880001 6660001 3330001 3330002 12345678901234567 \
+    7700001 7700002 7700003 7700004 7710001 7720001; do
     if printf '%s' "$OWN_LOG" | grep -qF -- "$number"; then
         STATUS='-'; BODY="the log contains a check number: $number"; fail 'no check number in the log'
     fi
 done
 PASSED=$((PASSED + 1))
 echo 'ok   no check number in the log'
-for secret in "$SECRET_COMMENT" "$SECRET_AMOUNT_A" "$SECRET_AMOUNT_B" "$PAY_COMMENT" "$PAY_AMOUNT" "$LINE_A" "$LINE_B" "$CHECK_MESSAGE" 'cccccccccc'; do
+for secret in "$SECRET_COMMENT" "$SECRET_AMOUNT_A" "$SECRET_AMOUNT_B" "$PAY_COMMENT" "$PAY_AMOUNT" "$LINE_A" "$LINE_B" "$CHECK_MESSAGE" 'cccccccccc' \
+    'zz-person-needle' 'zz-missing-group' 'alpha bot' 'Tech Account'; do
     if printf '%s' "$LOG" | grep -qF -- "$secret"; then
         STATUS='-'; BODY="the log contains a value: $secret"; fail 'no amount or comment in the log'
     fi

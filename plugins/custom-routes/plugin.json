@@ -31,7 +31,7 @@
             "label": "Excluded group",
             "type": "text",
             "required": false,
-            "help": "Exact name of a ChurchCRM group whose members (technical accounts…) are never returned or editable. Empty: none."
+            "help": "Exact name of a ChurchCRM group whose members (technical accounts…) are never returned or editable, except that Finance accounts see their names and can credit them payments. Empty: none."
         }
     ],
     "menuItems": [],

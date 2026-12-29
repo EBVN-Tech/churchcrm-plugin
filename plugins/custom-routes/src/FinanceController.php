@@ -7,6 +7,7 @@ use ChurchCRM\dto\PledgeGroupInput;
 use ChurchCRM\model\ChurchCRM\DonationFundQuery;
 use ChurchCRM\model\ChurchCRM\FamilyQuery;
 use ChurchCRM\model\ChurchCRM\Map\PledgeTableMap;
+use ChurchCRM\model\ChurchCRM\PersonQuery;
 use ChurchCRM\model\ChurchCRM\PledgeQuery;
 use ChurchCRM\Service\FinancialService;
 use ChurchCRM\Service\PledgeWriter;
@@ -16,15 +17,16 @@ use Propel\Runtime\Connection\ConnectionInterface;
 use Propel\Runtime\Propel;
 
 /**
- * Finance routes: payments (read, create once) and donation funds (read). Each
- * method returns [HTTP code, JSON body] or throws an HttpException.
+ * Finance routes: payments (read, create once), donation funds (read) and the
+ * persons of the excluded group (read). Each method returns [HTTP code, JSON body]
+ * or throws an HttpException.
  *
  * All need the Finance permission of the API key's account, as ChurchCRM's
  * own finance pages do. No amount, comment or check number is ever logged or
  * put in an error.
  *
  * @phpstan-type Line array{fundId: int, amount: string}
- * @phpstan-type Payment array{externalId: string, date: string, familyId: int|null, method: string, checkNumber: string|null, lines: list<Line>, comment: string}
+ * @phpstan-type Payment array{externalId: string, date: string, personId: int|null, familyId: int|null, familySent: bool, method: string, checkNumber: string|null, lines: list<Line>, comment: string}
  */
 class FinanceController
 {
@@ -34,11 +36,15 @@ class FinanceController
     /** plg_CheckNo is a bigint(16): 16 digits at most. */
     private const CHECK_NUMBER_PATTERN = '/^[0-9]{1,16}$/D';
     private const LOCK_SECONDS = 10;
-    private const FIELDS = ['externalId', 'date', 'familyId', 'method', 'checkNumber', 'fundId', 'amount', 'lines', 'comment'];
+    private const FIELDS = ['externalId', 'date', 'personId', 'familyId', 'method', 'checkNumber', 'fundId', 'amount', 'lines', 'comment'];
     private const LINE_KEYS = ['fundId', 'amount'];
     private const MIN_LINES = 2;
     private const MAX_LINES = 10;
     private const MAX_TOTAL_CENTS = 99999999;
+
+    public function __construct(private readonly CustomRoutesPlugin $plugin)
+    {
+    }
 
     /**
      * Payments dated $from or later, one element per payment (GroupKey).
@@ -72,12 +78,12 @@ class FinanceController
         foreach ($rows as $row) {
             $key = (string) $row->getGroupKey();
             if (!isset($items[$key])) {
-                $familyId = (int) $row->getFamId();
                 $items[$key] = [
                     'key' => $key,
                     'id' => (int) $row->getId(),
                     'date' => (string) $row->getDate('Y-m-d'),
-                    'familyId' => $familyId > 0 ? $familyId : null,
+                    'familyId' => self::idOrNull($row->getFamId()),
+                    'personId' => self::idOrNull($row->getPerId()),
                     'method' => $row->getMethod(),
                     'checkNumber' => null,
                     'total' => 0.0,
@@ -129,6 +135,25 @@ class FinanceController
     }
 
     /**
+     * The members of the excluded group, by identifier and name only: the one place
+     * their names are returned, so that the calling application can pick the person
+     * payouts are credited to.
+     *
+     * @return array{0: int, 1: array<string, mixed>}
+     */
+    public function excludedPersons(): array
+    {
+        $this->requireFinance();
+        $ids = $this->plugin->getExcludedPersonIds();
+        if ($ids === null) {
+            throw new HttpException(503, (string) $this->plugin->getConfigurationError());
+        }
+        $items = RecordList::names($ids);
+
+        return [200, ['success' => true, 'group' => $this->plugin->getExcludedGroupName(), 'count' => count($items), 'items' => $items]];
+    }
+
+    /**
      * Creates one payment, once per externalId. ChurchCRM generates the payment's
      * GroupKey: it is returned as "key" and linked to the externalId in the plugin's
      * own table (PaymentLinks). The same request again returns that key with
@@ -138,11 +163,11 @@ class FinanceController
      *
      * The lookup and the creation run under a MySQL named lock (GET_LOCK), which
      * serializes simultaneous requests for one externalId, and the payment and its
-     * link are written in one transaction. A check with a number and a family takes
-     * a second lock, so that two requests cannot record it twice. ChurchCRM's rules
-     * on check numbers apply to a new payment only. ChurchCRM's hooks
-     * (donation.received, gift.recorded) fire after the commit, as ChurchCRM's own
-     * payment editor does.
+     * link are written in one transaction. A check with a number and a family or a
+     * person takes a second lock, so that two requests cannot record it twice.
+     * ChurchCRM's rules on check numbers apply to a new payment only. ChurchCRM's
+     * hooks (donation.received, gift.recorded) fire after the commit, as ChurchCRM's
+     * own payment editor does.
      *
      * @param mixed $body parsed JSON body, validated here
      *
@@ -162,9 +187,10 @@ class FinanceController
         PaymentLinks::ensureTable($con);
         // The link table compares externalId without case: the lock must not depend on it either.
         $lockNames = [sha1(strtolower($payment['externalId']))];
-        if ($payment['checkNumber'] !== null && $payment['familyId'] !== null) {
+        $checkOwner = $payment['familyId'] ?? ($payment['personId'] === null ? null : 'person|' . $payment['personId']);
+        if ($payment['checkNumber'] !== null && $checkOwner !== null) {
             // Always after the externalId lock, so two requests cannot wait for each other.
-            $lockNames[] = sha1('check|' . $payment['familyId'] . '|' . $payment['checkNumber']);
+            $lockNames[] = sha1('check|' . $checkOwner . '|' . $payment['checkNumber']);
         }
 
         $writer = null;
@@ -188,10 +214,11 @@ class FinanceController
                         throw new HttpException(409, 'externalId already used with another content');
                     }
                 } else {
-                    $this->refuseRecordedCheck($payment);
+                    $this->refuseRecordedCheck($payment, $con);
                     $this->requireCheckNumberRule($payload);
                     $writer = PledgeWriter::forCurrentUser();
                     $key = $writer->create(PledgeGroupInput::fromPayload($payload));
+                    $this->refuseJoinedFamily($payment, $key, $con);
                     PaymentLinks::insert($payment['externalId'], $key, $con);
                     $created = true;
                 }
@@ -214,13 +241,14 @@ class FinanceController
 
     /**
      * The payload ChurchCRM's own payment editor sends (FinancialService), without a
-     * deposit.
+     * deposit. PersonID is present only for a payment credited to a person: its mere
+     * presence tells PledgeWriter that the caller chose who gave.
      *
      * @param Payment $payment
      */
     private function paymentPayload(array $payment): object
     {
-        return (object) [
+        $payload = (object) [
             'type' => 'Payment',
             'iMethod' => $payment['method'],
             'FamilyID' => $payment['familyId'],
@@ -234,24 +262,54 @@ class FinanceController
                 'Comment' => $payment['comment'],
             ], $payment['lines']),
         ];
+        if ($payment['personId'] !== null) {
+            $payload->PersonID = $payment['personId'];
+        }
+
+        return $payload;
     }
 
     /**
-     * ChurchCRM's duplicate rule: one check number per family, at any date. Asked
-     * apart from validateChecks(), so that this refusal has its own fixed message.
-     * For a new payment only: the rows of a replayed one would match themselves.
+     * ChurchCRM's duplicate rule, one check number per family at any date, extended
+     * to the person credited: they may have no family, or have changed family. Asked
+     * apart from validateChecks(), so that this refusal has its own fixed message,
+     * which the calling application relies on. For a new payment only: the rows of
+     * a replayed one would match themselves.
      *
      * @param Payment $payment
      *
-     * @throws HttpException 422 when the family already has a row with this number
+     * @throws HttpException 422 when the family or the person already has a row with this number
      */
-    private function refuseRecordedCheck(array $payment): void
+    private function refuseRecordedCheck(array $payment, ConnectionInterface $con): void
     {
-        if ($payment['checkNumber'] === null || $payment['familyId'] === null) {
+        ['checkNumber' => $number, 'familyId' => $familyId, 'personId' => $personId] = $payment;
+        if ($number === null) {
             return;
         }
-        if ((new FinancialService())->locateFamilyCheck($payment['checkNumber'], (string) $payment['familyId']) > 0) {
+        if (
+            ($familyId !== null && (new FinancialService())->locateFamilyCheck($number, (string) $familyId) > 0)
+            || ($personId !== null && PledgeQuery::create()->filterByCheckNo($number)->filterByPerId($personId)->count($con) > 0)
+        ) {
             throw new HttpException(422, 'Invalid data', ['checkNumber' => 'already recorded for this family']);
+        }
+    }
+
+    /**
+     * PledgeWriter refuses a family that is no longer the person's, but a person
+     * without a family who joined one since the request was read would be credited
+     * with it: unseen by the check number rule, and against a "familyId": null sent.
+     *
+     * @param Payment $payment
+     *
+     * @throws \RuntimeException so that the payment is rolled back; a retry reads the new family
+     */
+    private function refuseJoinedFamily(array $payment, string $key, ConnectionInterface $con): void
+    {
+        if ($payment['personId'] === null || $payment['familyId'] !== null) {
+            return;
+        }
+        if (PledgeQuery::create()->filterByGroupKey($key)->filterByFamId(null, Criteria::ISNOTNULL)->count($con) > 0) {
+            throw new \RuntimeException('The person joined a family during the request');
         }
     }
 
@@ -312,11 +370,7 @@ class FinanceController
         }
         $checkNumber = $this->validateCheckNumber($body, $errors);
         $lines = $this->validateLines($body, $errors);
-        // familyId must be present: an explicit null creates a payment without family.
-        $familyId = $body['familyId'] ?? null;
-        if (!array_key_exists('familyId', $body) || ($familyId !== null && (!is_int($familyId) || FamilyQuery::create()->findPk($familyId) === null))) {
-            $errors['familyId'] = 'existing family ID, or null, expected';
-        }
+        $donor = $this->validateDonor($body, $errors);
         if (!empty($errors)) {
             throw new HttpException(422, 'Invalid data', $errors);
         }
@@ -324,12 +378,54 @@ class FinanceController
         return [
             'externalId' => (string) $externalId,
             'date' => (string) $date,
-            'familyId' => $familyId === null ? null : (int) $familyId,
+            'personId' => $donor['personId'],
+            'familyId' => $donor['familyId'],
+            'familySent' => array_key_exists('familyId', $body),
             'method' => (string) $method,
             'checkNumber' => $checkNumber,
             'lines' => $lines,
             'comment' => (string) $comment,
         ];
+    }
+
+    /**
+     * Who the payment is credited to. With a "personId", the family is the one that
+     * person has (or none) and "familyId" may be left out; sent, it must be that
+     * family. Without one, "familyId" must be present: an explicit null creates a
+     * payment without family. A person of the excluded group is accepted: payouts
+     * are credited to one. Adds the invalid fields to $errors, with a fixed message.
+     *
+     * @param array<mixed> $body
+     * @param array<string, string> $errors
+     *
+     * @return array{personId: int|null, familyId: int|null}
+     */
+    private function validateDonor(array $body, array &$errors): array
+    {
+        $familySent = array_key_exists('familyId', $body);
+        $familyId = $body['familyId'] ?? null;
+        $hasPerson = array_key_exists('personId', $body);
+        $personId = $body['personId'] ?? null;
+        $person = is_int($personId) ? PersonQuery::create()->findPk($personId) : null;
+
+        if ($person !== null) {
+            // "No family" is 0 before ChurchCRM 7.9.3, NULL since.
+            $own = self::idOrNull($person->getFamId());
+            if ($familySent && $familyId !== $own) {
+                $errors['personId'] = 'not in this family';
+            }
+
+            return ['personId' => (int) $person->getId(), 'familyId' => $own];
+        }
+        if ($hasPerson) {
+            $errors['personId'] = 'existing person ID expected';
+        }
+        $isFamily = is_int($familyId) && FamilyQuery::create()->findPk($familyId) !== null;
+        if ((!$familySent && !$hasPerson) || ($familyId !== null && !$isFamily)) {
+            $errors['familyId'] = 'existing family ID, or null, expected';
+        }
+
+        return ['personId' => null, 'familyId' => $isFamily ? (int) $familyId : null];
     }
 
     /**
@@ -459,6 +555,12 @@ class FinanceController
         return ['fundId' => $fundId, 'amount' => $amount];
     }
 
+    /** A ChurchCRM reference column: NULL or 0 both mean none. */
+    private static function idOrNull(int|string|null $id): ?int
+    {
+        return (int) $id > 0 ? (int) $id : null;
+    }
+
     /**
      * A check number without its leading zeros, as ChurchCRM's integer column keeps
      * it, or null for none (empty, or zeros only).
@@ -485,8 +587,9 @@ class FinanceController
      * True when the stored rows are exactly the payment that was asked for: as
      * many rows as lines (so none when the payment was deleted in ChurchCRM), the
      * same fund and amount for each (in any order), and on every row the same
-     * date, family, method, check number and comment. The identity (externalId and
-     * key) is the link's, checked by the caller.
+     * date, person, method, check number and comment. The family is compared only
+     * when the request sent it: without it, a person who changed family since still
+     * matches. The identity (externalId and key) is the link's, checked by the caller.
      *
      * @param array<\ChurchCRM\model\ChurchCRM\Pledge> $rows
      * @param Payment $payment
@@ -498,10 +601,10 @@ class FinanceController
         }
         $stored = [];
         foreach ($rows as $row) {
-            $familyId = (int) $row->getFamId();
             if (
                 (string) $row->getDate('Y-m-d') !== $payment['date']
-                || ($familyId > 0 ? $familyId : null) !== $payment['familyId']
+                || self::idOrNull($row->getPerId()) !== $payment['personId']
+                || ($payment['familySent'] && self::idOrNull($row->getFamId()) !== $payment['familyId'])
                 || $row->getMethod() !== $payment['method']
                 || self::canonicalCheckNumber((string) $row->getCheckNo()) !== $payment['checkNumber']
                 || (string) $row->getComment() !== $payment['comment']
