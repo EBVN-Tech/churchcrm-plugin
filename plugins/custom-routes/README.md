@@ -61,6 +61,7 @@ Base: `/plugins/custom-routes`. Fields, responses and errors in detail: [`docs/S
 |---|---|---|---|
 | `GET` | `/ping` | checks the installation and settings; `personEnvelopes` tells whether person envelope numbers are on | valid key |
 | `GET` | `/{persons,families}` | full lists, excluding the excluded group | valid key |
+| `GET` | `/companies` | the families flagged as companies, with their envelope number, registration number, legal form and email | Finance + security of each field |
 | `POST` | `/{person,family}` | creates a record (idempotent by `externalId`) | AddRecords |
 | `PATCH` | `/{person,family}/{id}` | updates the fields sent | EditRecords |
 | `GET` | `/{person,family}/{id}/custom` | reads the allowed custom fields | security of each field |
@@ -102,9 +103,17 @@ administrator, so a service account cannot correct a note typed in ChurchCRM its
 | `personExternalIdField` | `ext-id` | person custom field that holds the external ID |
 | `familyExternalIdField` | `ext-id` | family custom field that holds the external ID |
 | `excludedGroupName` | empty | group whose members are never returned or editable, with two exceptions for Finance accounts: `/excluded-persons` lists their `id` and `name`, and `/payments` accepts and returns them as `personId` |
+| `familyCompanyField` | empty | True / False family custom field that marks a company; empty: `/companies` lists none |
+| `familyRegistrationField` | empty | family custom field with the registration number of a company |
+| `familyLegalFormField` | empty | family custom field (drop-down or text) with the legal form of a company |
+| `familyEmailField` | empty | family custom field with the email of a company (ChurchCRM 7.9.0 families have none) |
 
-A field or group that is not found, or duplicated, makes the routes that depend on it
-answer `503`: no write without an external ID, no record that should have been hidden.
+The four company settings are optional and have no default. A company field that is not set,
+not found, duplicated or forbidden to the key's account is listed in `unavailableFields` by
+`/companies`; the other routes are not affected.
+
+An external ID field or an excluded group that is not found, or duplicated, makes the routes
+that depend on it answer `503`: no write without an external ID, no record that should have been hidden.
 
 ## 🛡️ Security
 

@@ -844,6 +844,14 @@ status_is 'person: without personId: 201' 201
 expect_eq 'person: without personId the row has no person' "$(credit_of kl293-family)" 'null/1'
 expect_eq 'person: without personId GET /payments returns personId null' "$(read_as kl293-family)" '[null,1]'
 
+# A family without any member (a company) is credited like any family (KL-301).
+sql <<<"INSERT IGNORE INTO family_fam (fam_ID, fam_Name, fam_DateEntered) VALUES (20, 'Testcompany', NOW())" || { echo "FAIL: cannot add a family without member"; exit 1; }
+post "$FIN_KEY" /payments "$(payload kl301-company '| .familyId = 20')"
+status_is 'company: familyId of a family without member, no personId: 201' 201
+expect_eq 'company: the row has the family and no person' "$(credit_of kl301-company)" 'null/20'
+expect_eq 'company: GET /payments returns familyId and personId null' "$(read_as kl301-company)" '[null,20]'
+sql <<<"DELETE FROM pledge_plg WHERE plg_FamID = 20; DELETE FROM family_fam WHERE fam_ID = 20" || { echo "FAIL: cannot remove the family without member"; exit 1; }
+
 # Replay: the person is part of the content.
 BEFORE_ROWS="$(all_rows)"
 BEFORE_LINKS="$(all_links)"

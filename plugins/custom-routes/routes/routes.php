@@ -7,6 +7,7 @@
 
 use ChurchCRM\Authentication\AuthenticationManager;
 use ChurchCRM\dto\SystemConfig;
+use ChurchCRM\Plugins\CustomRoutes\CompanyController;
 use ChurchCRM\Plugins\CustomRoutes\EnvelopeController;
 use ChurchCRM\Plugins\CustomRoutes\FinanceController;
 use ChurchCRM\Plugins\CustomRoutes\HttpException;
@@ -26,6 +27,7 @@ if ($plugin === null) {
 $controller = new SyncController($plugin);
 $finance = new FinanceController($plugin);
 $envelopes = new EnvelopeController($plugin);
+$companies = new CompanyController($plugin);
 
 /**
  * Runs an action and formats the JSON response. Logs only contain the
@@ -121,6 +123,11 @@ $app->get('/custom-routes/persons', function (Request $request, Response $respon
 
 $app->get('/custom-routes/families', function (Request $request, Response $response) use ($controller, $respond): Response {
     return $respond($request, $response, fn () => $controller->list('family'));
+});
+
+// Families flagged as companies by a custom field (Finance permission).
+$app->get('/custom-routes/companies', function (Request $request, Response $response) use ($companies, $respond): Response {
+    return $respond($request, $response, fn () => $companies->companies());
 });
 
 // Finance data (Finance permission): payments since a date, one element per payment;

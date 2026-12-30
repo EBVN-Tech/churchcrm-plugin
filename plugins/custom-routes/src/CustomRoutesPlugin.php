@@ -63,6 +63,15 @@ class CustomRoutesPlugin extends AbstractPlugin
     }
 
     /**
+     * Name of the custom field a setting designates, for the settings that
+     * have no default (empty: not set).
+     */
+    public function getFieldName(string $setting): string
+    {
+        return trim($this->getConfigValue($setting));
+    }
+
+    /**
      * Name of the ChurchCRM group whose members are never returned (empty: none),
      * except by the excluded-persons route and as the personId of a payment.
      */
