@@ -1106,9 +1106,10 @@ status_is 'joined family: the next request: 422' 422
 ok 'joined family: the next request: already recorded for this family' ". == $DUP_BODY"
 move_to 9 DEFAULT
 
+# Here-strings, not pipes: under pipefail, grep -q leaving early breaks the pipe and hides a match.
 OWN_LOG="$(eval "$CRM_LOG" 2>/dev/null | grep -vF 'HOOKPROBE ')"
 for number in 9100001 9200001 9300001; do
-    if printf '%s' "$OWN_LOG" | grep -qF -- "$number"; then
+    if grep -qF -- "$number" <<<"$OWN_LOG"; then
         STATUS='-'; BODY="the log contains a check number: $number"; fail 'no check number of the concurrent checks in the log'
     fi
 done
@@ -1123,7 +1124,7 @@ fi
 OWN_LOG="$(printf '%s' "$LOG" | grep -vF 'HOOKPROBE ')"
 for number in 1234567 7654321 5550001 4440001 9999999999999999 8880001 6660001 3330001 3330002 12345678901234567 \
     7700001 7700002 7700003 7700004 7710001 7720001; do
-    if printf '%s' "$OWN_LOG" | grep -qF -- "$number"; then
+    if grep -qF -- "$number" <<<"$OWN_LOG"; then
         STATUS='-'; BODY="the log contains a check number: $number"; fail 'no check number in the log'
     fi
 done
@@ -1131,11 +1132,11 @@ PASSED=$((PASSED + 1))
 echo 'ok   no check number in the log'
 for secret in "$SECRET_COMMENT" "$SECRET_AMOUNT_A" "$SECRET_AMOUNT_B" "$PAY_COMMENT" "$PAY_AMOUNT" "$LINE_A" "$LINE_B" "$CHECK_MESSAGE" 'cccccccccc' \
     'zz-person-needle' 'zz-missing-group' 'alpha bot' 'Tech Account'; do
-    if printf '%s' "$LOG" | grep -qF -- "$secret"; then
+    if grep -qF -- "$secret" <<<"$LOG"; then
         STATUS='-'; BODY="the log contains a value: $secret"; fail 'no amount or comment in the log'
     fi
 done
-if printf '%s' "$LOG" | grep -qw -- '0042'; then
+if grep -qw -- '0042' <<<"$LOG"; then
     STATUS='-'; BODY='the log contains the donor number'; fail 'no donor number in the log'
 fi
 PASSED=$((PASSED + 1))
