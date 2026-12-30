@@ -74,9 +74,10 @@ did what.
 | `familyEmailField` | empty | Name of the family custom field that holds the email of a company |
 
 The four company settings have no default and are optional: they change nothing in
-`configured` or `configurationError`, and only `GET /companies` reads them.
+`configured` or `configurationError`, and only `GET /companies` reads them. The security of
+the company fields must allow the key's account to read them.
 
-Both fields must be created in ChurchCRM (type "Text Field (50 char)"),
+Both external ID fields must be created in ChurchCRM (type "Text Field (50 char)"),
 with Admin security so that they stay hidden. The plugin finds them
 by name; the name must be unique. Otherwise `isConfigured()` returns
 `false` and the routes that depend on them answer `503`. Renaming the field
