@@ -5,6 +5,7 @@ namespace ChurchCRM\Plugins\CustomRoutes;
 use ChurchCRM\dto\SystemConfig;
 use ChurchCRM\model\ChurchCRM\FamilyQuery;
 use ChurchCRM\model\ChurchCRM\GroupQuery;
+use ChurchCRM\model\ChurchCRM\ListOptionQuery;
 use ChurchCRM\model\ChurchCRM\Person2group2roleP2g2rQuery;
 use ChurchCRM\model\ChurchCRM\PersonQuery;
 use ChurchCRM\model\ChurchCRM\RecordPropertyQuery;
@@ -16,6 +17,9 @@ use ChurchCRM\model\ChurchCRM\RecordPropertyQuery;
  */
 class RecordList
 {
+    /** ChurchCRM list of person classifications. */
+    private const LIST_CLASSIFICATIONS = 1;
+
     /**
      * @param int[] $excludedIds persons never to return
      *
@@ -143,6 +147,27 @@ class RecordList
         }
 
         return $ids;
+    }
+
+    /**
+     * ID of the classification whose label is exactly this name, case and accents
+     * included: the database collation ignores both, hence the comparison in PHP.
+     *
+     * @return int|null null if the name is empty, or if no classification or several have it
+     */
+    public static function classificationId(string $name): ?int
+    {
+        if ($name === '') {
+            return null;
+        }
+        $ids = [];
+        foreach (ListOptionQuery::create()->filterById(self::LIST_CLASSIFICATIONS)->find() as $option) {
+            if ((string) $option->getOptionName() === $name) {
+                $ids[] = (int) $option->getOptionId();
+            }
+        }
+
+        return count($ids) === 1 ? $ids[0] : null;
     }
 
     /**

@@ -125,7 +125,7 @@ $app->get('/custom-routes/families', function (Request $request, Response $respo
     return $respond($request, $response, fn () => $controller->list('family'));
 });
 
-// Families flagged as companies by a custom field (Finance permission).
+// Persons whose classification marks them as a company (Finance permission).
 $app->get('/custom-routes/companies', function (Request $request, Response $response) use ($companies, $respond): Response {
     return $respond($request, $response, fn () => $companies->companies());
 });
@@ -143,6 +143,11 @@ $app->post('/custom-routes/payments', function (Request $request, Response $resp
 
 $app->get('/custom-routes/funds', function (Request $request, Response $response) use ($finance, $respond): Response {
     return $respond($request, $response, fn () => $finance->funds());
+});
+
+// The church's tax ID, to issue receipts (Finance permission).
+$app->get('/custom-routes/church', function (Request $request, Response $response) use ($finance, $respond): Response {
+    return $respond($request, $response, fn () => $finance->church());
 });
 
 // Members of the excluded group, id and name only (Finance permission): the one

@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Behavior tests for GET /companies.
+# Behavior tests for GET /companies and GET /church.
 #
 #   scripts/test-company-routes.sh seed    # once, on a fresh instance: fictional accounts and records
 #   scripts/test-company-routes.sh         # runs the scenarios
 #
 # Run it ONLY against a disposable ChurchCRM 7.9.0 or later test instance (for
 # example a local Docker one) with the custom-routes plugin enabled. It writes to
-# the database: the plugin settings, the security of the family custom fields, a
-# duplicated field, and the family field table is renamed for a moment.
+# the database: the plugin settings, the classification list (its table is renamed
+# for a moment), the church tax ID and the person envelope settings.
 # "seed" expects a fresh database, not one seeded by another test script.
 #
 # Environment:
@@ -27,45 +27,45 @@ set -uo pipefail
 : "${CRM_URL:?CRM_URL is required}"
 : "${CRM_SQL:?CRM_SQL is required}"
 
-sql() { eval "$CRM_SQL"; }
+# Every statement is sent as UTF-8: labels carry accents.
+sql() { { echo 'SET NAMES utf8mb4;'; cat; } | eval "$CRM_SQL"; }
 
 seed() {
     sql <<'SQL'
 -- Fictional data only.
--- Family fields: c1 external ID, c2 company, c3 registration number, c4 legal form
--- (drop-down, list 100), c5 email, c6 legal form as free text. Column types as ChurchCRM adds them.
+-- External ID fields (for /ping), and the True / False family field that marked a company before.
 ALTER TABLE person_custom ADD COLUMN c1 varchar(50) NULL;
-ALTER TABLE family_custom ADD COLUMN c1 varchar(50) NULL, ADD COLUMN c2 enum('false','true') NULL,
-    ADD COLUMN c3 varchar(50) NULL, ADD COLUMN c4 tinyint(4) NULL, ADD COLUMN c5 varchar(100) NULL,
-    ADD COLUMN c6 varchar(50) NULL;
+ALTER TABLE family_custom ADD COLUMN c1 varchar(50) NULL, ADD COLUMN c2 enum('false','true') NULL;
 INSERT INTO person_custom_master (custom_Order, custom_Field, custom_Name, custom_Special, custom_FieldSec, type_ID)
     VALUES (1, 'c1', 'ext-id', NULL, 2, 3);
 INSERT INTO family_custom_master (fam_custom_Order, fam_custom_Field, fam_custom_Name, fam_custom_Special, fam_custom_FieldSec, type_ID) VALUES
-    (1, 'c1', 'ext-id', NULL, 2, 3), (2, 'c2', 'is-company', NULL, 1, 1), (3, 'c3', 'SIREN-ou-RNA', NULL, 1, 3),
-    (4, 'c4', 'forme-juridique', 100, 1, 12), (5, 'c5', 'company-email', NULL, 1, 4), (6, 'c6', 'legal-form-text', NULL, 1, 3);
+    (1, 'c1', 'ext-id', NULL, 2, 3), (2, 'c2', 'is-company', NULL, 1, 1);
+-- List 1 holds the classifications. 20: companies. 21 and 22: the same label twice.
+-- 23: nobody has it. List 100 is another list: one label only it has, and the company label.
 INSERT INTO list_lst (lst_ID, lst_OptionID, lst_OptionSequence, lst_OptionName) VALUES
-    (100, 1, 1, 'SARL'), (100, 2, 2, 'Association loi 1901');
--- Names in the reverse order of the ids, to tell the two sorts apart.
--- 10: company with every field and no member. 11: company with members and empty fields.
--- 12: deactivated company. 13: company field false. 14: company field empty. 15: no field at all.
-INSERT INTO family_fam (fam_ID, fam_Name, fam_Address1, fam_Address2, fam_Zip, fam_City, fam_Envelope, fam_DateEntered, fam_DateDeactivated) VALUES
-    (10, 'Zeta Works', '12 Example Street', 'Building B', '00000', 'Exampletown', 310, NOW(), NULL),
-    (11, 'Example Bakery', '', NULL, '', '', 0, NOW(), NULL),
-    (12, 'Closed Company', '1 Old Road', NULL, '00001', 'Oldtown', 312, NOW(), '2026-01-05'),
-    (13, 'Donor Household', '', NULL, '', '', 313, NOW(), NULL),
-    (14, 'Blank Household', '', NULL, '', '', 0, NOW(), NULL),
-    (15, 'Bare Household', '', NULL, '', '', 0, NOW(), NULL);
-INSERT INTO family_custom (fam_ID, c2, c3, c4, c5, c6) VALUES
-    (10, 'true', '123456789', 1, 'contact@zeta.example', 'Cooperative'),
-    (11, 'true', '', 2, NULL, ''),
-    (12, 'true', NULL, 9, NULL, NULL),
-    (13, 'false', '987654321', 1, 'household@example.test', NULL),
-    (14, NULL, '987654322', 1, NULL, NULL);
--- 2: Finance account. 3: no Finance. 4: excluded group. Family 11: active, inactive and excluded members.
-INSERT INTO person_per (per_ID, per_FirstName, per_LastName, per_fam_ID, per_fmr_ID, per_cls_ID, per_DateEntered, per_DateDeactivated) VALUES
-    (2, 'Svc', 'Finance', DEFAULT, 0, 1, NOW(), NULL), (3, 'Svc', 'Nofinance', DEFAULT, 0, 1, NOW(), NULL),
-    (4, 'Tech', 'Account', 11, 1, 1, NOW(), NULL), (5, 'Alice', 'Member', 11, 1, 1, NOW(), NULL),
-    (6, 'Ian', 'Inactive', 11, 3, 1, NOW(), '2026-02-01'), (7, 'Bob', 'Donor', 13, 1, 1, NOW(), NULL);
+    (1, 20, 20, 'Société'), (1, 21, 21, 'Twin'), (1, 22, 22, 'Twin'), (1, 23, 23, 'Unused status'),
+    (100, 1, 1, 'Only elsewhere'), (100, 2, 2, 'Société');
+INSERT INTO family_fam (fam_ID, fam_Name, fam_Address1, fam_Address2, fam_Zip, fam_City, fam_Envelope, fam_DateEntered) VALUES
+    (30, 'Old Family Company', '9 Family Road', 'Floor 2', '00009', 'Familytown', 330, NOW()),
+    (31, 'Member Household', '8 Household Lane', 'Flat 1', '00008', 'Housetown', 0, NOW());
+INSERT INTO family_custom (fam_ID, c2) VALUES (30, 'true');
+-- 2: Finance account. 3: no Finance. 4: excluded group, with the company classification.
+INSERT INTO person_per (per_ID, per_FirstName, per_LastName, per_fam_ID, per_cls_ID, per_DateEntered) VALUES
+    (2, 'Svc', 'Finance', 0, 1, NOW()), (3, 'Svc', 'Nofinance', 0, 1, NOW()), (4, 'Tech', 'Account', 0, 20, NOW()),
+    (5, 'Alice', 'Member', 31, 1, NOW()), (6, 'Nora', 'Unclassified', 0, 0, NOW()),
+    (7, 'Twin', 'First', 0, 21, NOW()), (8, 'Twin', 'Second', 0, 22, NOW());
+-- Companies, names in the reverse order of the ids. First name: company name; middle name:
+-- registration number; last name: legal form.
+-- 10: every value. 11: in a household with an address, none of its own. 12: deactivated.
+-- 13: padded and blank values. 14: no name.
+INSERT INTO person_per (per_ID, per_FirstName, per_MiddleName, per_LastName, per_Address1, per_Address2, per_Zip, per_City,
+    per_Email, per_Envelope, per_fam_ID, per_cls_ID, per_DateEntered, per_DateDeactivated) VALUES
+    (14, NULL, ' 999999999 ', NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0, 20, NOW(), NULL),
+    (10, 'Zeta Works', '123456789', 'SARL', '12 Example Street', 'Building B', '00000', 'Exampletown',
+     'contact@zeta.example', 310, 0, 20, NOW(), NULL),
+    (11, 'Example Bakery', NULL, 'Association', NULL, '', NULL, '', NULL, NULL, 31, 20, NOW(), NULL),
+    (12, 'Closed Company', '', 'SAS', '1 Old Road', NULL, '00001', 'Oldtown', NULL, 0, 0, 20, NOW(), '2026-01-05'),
+    (13, '  Padded Company  ', '   ', '', '  ', ' 2 Padded Way ', ' 00003 ', '   ', '   ', 313, 0, 20, NOW(), NULL);
 INSERT INTO user_usr (usr_per_ID, usr_UserName, usr_apiKey, usr_Finance, usr_AddRecords, usr_EditRecords, usr_NeedPasswordChange)
     VALUES (2, 'svc-fin', 'kl301-fin-key', 1, 1, 1, 0), (3, 'svc-nofin', 'kl301-nofin-key', 0, 1, 1, 0);
 -- Since ChurchCRM 7.9.1 the column holds the SHA-256 of the key.
@@ -76,9 +76,7 @@ PREPARE hash_keys FROM @hash;
 EXECUTE hash_keys;
 INSERT INTO group_grp (grp_ID, grp_Name, grp_Type, grp_RoleListID) VALUES (1, 'Technical accounts', 0, 0);
 INSERT INTO person2group2role_p2g2r (p2g2r_per_ID, p2g2r_grp_ID, p2g2r_rle_ID) VALUES (4, 1, 1);
-INSERT INTO config_cfg (cfg_name, cfg_value) VALUES
-    ('plugin.custom-routes.enabled', '1'),
-    ('plugin.custom-routes.excludedGroupName', 'Technical accounts')
+INSERT INTO config_cfg (cfg_name, cfg_value) VALUES ('plugin.custom-routes.enabled', '1')
     ON DUPLICATE KEY UPDATE cfg_value = VALUES(cfg_value);
 SQL
 }
@@ -102,6 +100,7 @@ get() {
     BODY="${out%$'\n'*}"
 }
 companies() { get "$FIN_KEY" '/companies'; }
+church() { get "$FIN_KEY" '/church'; }
 
 PASSED=0
 fail() {
@@ -122,100 +121,62 @@ status_is() {
     if [ "$STATUS" = "$2" ]; then pass "$1"; else fail "$1 (expected status $2)"; fi
 }
 
+# config <config_cfg name> <value>
+config() {
+    sql <<<"INSERT INTO config_cfg (cfg_name, cfg_value) VALUES ('$1', '$2') ON DUPLICATE KEY UPDATE cfg_value = VALUES(cfg_value);" || { echo "FAIL: cannot set $1"; exit 1; }
+}
+unset_config() {
+    sql <<<"DELETE FROM config_cfg WHERE cfg_name = '$1';" || { echo "FAIL: cannot remove $1"; exit 1; }
+}
 # setting <plugin setting> <value>
-setting() {
-    sql <<<"INSERT INTO config_cfg (cfg_name, cfg_value) VALUES ('plugin.custom-routes.$1', '$2') ON DUPLICATE KEY UPDATE cfg_value = VALUES(cfg_value)" || { echo "FAIL: cannot set $1"; exit 1; }
-}
-all_settings() {
-    setting familyCompanyField is-company
-    setting familyRegistrationField SIREN-ou-RNA
-    setting familyLegalFormField forme-juridique
-    setting familyEmailField company-email
-}
-# security <field code> <custom_FieldSec: 1 all, 2 admin>
-security() {
-    sql <<<"UPDATE family_custom_master SET fam_custom_FieldSec = $2 WHERE fam_custom_Field = '$1'" || { echo "FAIL: cannot set the security of $1"; exit 1; }
-}
-# A second field with the name of the given one (same column: only the name matters).
-duplicate_field() {
-    sql <<<"INSERT INTO family_custom_master (fam_custom_Order, fam_custom_Field, fam_custom_Name, fam_custom_Special, fam_custom_FieldSec, type_ID)
-        SELECT 9, 'c9', fam_custom_Name, fam_custom_Special, fam_custom_FieldSec, type_ID FROM family_custom_master WHERE fam_custom_Field = '$1'" || { echo "FAIL: cannot duplicate $1"; exit 1; }
-}
-remove_duplicate() { sql <<<"DELETE FROM family_custom_master WHERE fam_custom_Field = 'c9'" || { echo "FAIL: cannot remove the duplicate"; exit 1; }; }
-restore_field_table() {
-    sql <<<"RENAME TABLE IF EXISTS kl301_master_aside TO family_custom_master" >/dev/null 2>&1
-}
-trap restore_field_table EXIT
+setting() { config "plugin.custom-routes.$1" "$2"; }
+classification() { setting companyClassificationName "$1"; }
 
-restore_field_table
-remove_duplicate
-for code in c2 c3 c4 c5 c6; do security "$code" 1; done
-all_settings
-# Person envelope numbers off: a company number is read from its family anyway.
-sql <<<"DELETE FROM config_cfg WHERE cfg_name IN ('bUseDonationEnvelopes', 'bPersonEnvelopeNumbers');
-INSERT INTO config_cfg (cfg_name, cfg_value) VALUES ('bUseDonationEnvelopes', '0'), ('bPersonEnvelopeNumbers', '0')" || { echo "FAIL: cannot turn envelopes off"; exit 1; }
+restore_list_table() { sql <<<"RENAME TABLE IF EXISTS kl316_list_aside TO list_lst;" >/dev/null 2>&1; }
+trap restore_list_table EXIT
+restore_list_table
+
+classification 'Société'
+setting excludedGroupName 'Technical accounts'
+config bUseDonationEnvelopes 0
+config bPersonEnvelopeNumbers 0
 
 # --- The companies ------------------------------------------------------------
 companies
 status_is 'GET /companies answers 200' 200
-ok 'every family whose company field is true, sorted by id, with every field' \
+ok 'every person with the company classification, sorted by id, with every value' \
     '. == {success: true, unavailableFields: [], companies: [
         {id: 10, name: "Zeta Works", address1: "12 Example Street", address2: "Building B", zip: "00000", city: "Exampletown",
-         active: true, memberCount: 0, envelope: 310, registrationNumber: "123456789", legalForm: "SARL", email: "contact@zeta.example"},
+         active: true, envelope: 310, registrationNumber: "123456789", legalForm: "SARL", email: "contact@zeta.example"},
         {id: 11, name: "Example Bakery", address1: null, address2: null, zip: null, city: null,
-         active: true, memberCount: 3, envelope: null, registrationNumber: null, legalForm: "Association loi 1901", email: null},
+         active: true, envelope: null, registrationNumber: null, legalForm: "Association", email: null},
         {id: 12, name: "Closed Company", address1: "1 Old Road", address2: null, zip: "00001", city: "Oldtown",
-         active: false, memberCount: 0, envelope: 312, registrationNumber: null, legalForm: null, email: null}]}'
-ok 'a family whose company field is false, empty or absent is not returned' \
-    '[.companies[].id] | (index(13) == null) and (index(14) == null) and (index(15) == null)'
-ok 'a deactivated company is returned with active false' '.companies[] | select(.id == 12) | .active == false'
-ok 'memberCount counts every person, inactive and excluded group included' '.companies[] | select(.id == 11) | .memberCount == 3'
-ok 'envelope is null without a number' '.companies[] | select(.id == 11) | has("envelope") and .envelope == null'
+         active: false, envelope: null, registrationNumber: null, legalForm: "SAS", email: null},
+        {id: 13, name: "Padded Company", address1: null, address2: "2 Padded Way", zip: "00003", city: null,
+         active: true, envelope: 313, registrationNumber: null, legalForm: null, email: null},
+        {id: 14, name: null, address1: null, address2: null, zip: null, city: null,
+         active: true, envelope: null, registrationNumber: "999999999", legalForm: null, email: null}]}'
+ok 'a person with another classification or none is absent' \
+    '[.companies[].id] | (index(5) == null) and (index(6) == null) and (index(7) == null) and length == 5'
+ok 'each company has exactly the documented keys, without memberCount' \
+    '[.companies[] | keys] | unique == [["active", "address1", "address2", "city", "email", "envelope", "id", "legalForm", "name", "registrationNumber", "zip"]]'
+ok 'a deactivated person is returned with active false' '.companies[] | select(.id == 12) | .active == false'
+ok 'no family is returned, even one flagged as a company with an envelope number' \
+    '(.companies | length) == 5 and all(.companies[]; .name != "Old Family Company" and .envelope != 330)'
+ok 'address and email come from the person, never from its family' \
+    '.companies[] | select(.id == 11) | .address1 == null and .address2 == null and .zip == null and .city == null and .email == null'
+ok 'text is trimmed, a blank value is null' \
+    '.companies[] | select(.id == 13) | .name == "Padded Company" and .zip == "00003" and .address1 == null and .city == null and .registrationNumber == null'
+ok 'a NULL name is null' '.companies[] | select(.id == 14) | has("name") and .name == null'
+ok 'envelope is null when the number is absent or 0' '[.companies[] | select(.id == 11 or .id == 12) | .envelope] == [null, null]'
 ok 'the number is returned while person envelope numbers are off' '.companies[] | select(.id == 10) | .envelope == 310'
-ok 'a drop-down legal form is returned as the label of its option' '.companies[] | select(.id == 10) | .legalForm == "SARL"'
-ok 'an empty field is null' '.companies[] | select(.id == 11) | .registrationNumber == null and .email == null'
+ok 'a member of the excluded group is not returned' '[.companies[].id] | length == 5 and index(4) == null'
 
-setting familyLegalFormField legal-form-text
+classification '  Société  '
 companies
-ok 'a text legal form is returned as its text' \
-    '.unavailableFields == [] and [.companies[].legalForm] == ["Cooperative", null, null]'
-all_settings
+ok 'the setting is trimmed' '.unavailableFields == [] and [.companies[].id] == [10, 11, 12, 13, 14]'
 
-# --- Fields that cannot be used -----------------------------------------------
-# unusable <description> <field key>
-unusable() {
-    companies
-    status_is "$1: 200" 200
-    ok "$1: $2 is listed in unavailableFields and is null everywhere" \
-        '.unavailableFields == ["'"$2"'"] and (.companies | length) == 3 and all(.companies[]; has("'"$2"'") and .["'"$2"'"] == null)'
-}
-# Each optional field: plugin setting, response key, field code.
-for spec in familyRegistrationField:registrationNumber:c3 familyLegalFormField:legalForm:c4 familyEmailField:email:c5; do
-    IFS=: read -r name key code <<<"$spec"
-    setting "$name" ''
-    unusable "$key not set" "$key"
-    setting "$name" 'zz-missing-field'
-    unusable "$key not found" "$key"
-    all_settings
-    duplicate_field "$code"
-    unusable "$key duplicated" "$key"
-    remove_duplicate
-    security "$code" 2
-    unusable "$key forbidden to the account" "$key"
-    security "$code" 1
-done
-
-security c3 2
-companies
-ok 'the value of a forbidden field is nowhere in the response' '(tostring | contains("123456789")) | not'
-security c3 1
-for code in c5 c4 c3; do security "$code" 2; done
-companies
-ok 'several unavailable fields are listed in a fixed order' \
-    '.unavailableFields == ["registrationNumber", "legalForm", "email"]'
-for code in c3 c4 c5; do security "$code" 1; done
-
-# --- Without a usable company field -------------------------------------------
+# --- Without a usable classification ------------------------------------------
 # no_company <description>
 no_company() {
     companies
@@ -223,61 +184,108 @@ no_company() {
     ok "$1: no company, company listed in unavailableFields" \
         '. == {success: true, unavailableFields: ["company"], companies: []}'
 }
-setting familyCompanyField ''
-no_company 'company field not set'
-setting familyCompanyField 'zz-missing-field'
-no_company 'company field not found'
-setting familyCompanyField 'SIREN-ou-RNA'
-no_company 'company field that is not true / false'
-all_settings
-duplicate_field c2
-no_company 'company field duplicated'
-remove_duplicate
-security c2 2
-no_company 'company field forbidden to the account'
-for code in c3 c4 c5; do security "$code" 2; done
+unset_config plugin.custom-routes.companyClassificationName
+no_company 'setting absent'
+classification ''
+no_company 'setting empty'
+classification '   '
+no_company 'setting with only spaces'
+classification 'zz-unknown-label'
+no_company 'no classification has the label'
+classification 'société'
+no_company 'label that differs by case'
+classification 'Societe'
+no_company 'label that differs by accent'
+classification 'Only elsewhere'
+no_company 'label that exists only in another list'
+classification 'Twin'
+no_company 'label that two classifications have'
+
+classification 'Unused status'
 companies
-ok 'every field forbidden: the four keys in order' \
-    '. == {success: true, unavailableFields: ["company", "registrationNumber", "legalForm", "email"], companies: []}'
-for code in c2 c3 c4 c5; do security "$code" 1; done
+status_is 'a label that nobody has: 200' 200
+ok 'a label that nobody has: nothing unavailable, no company' '. == {success: true, unavailableFields: [], companies: []}'
+
+# --- Excluded group not found -------------------------------------------------
+setting excludedGroupName 'zz-missing-group'
+for label in 'Société' ''; do
+    classification "$label"
+    companies
+    status_is "excluded group not found, company setting '$label': 503" 503
+    ok "excluded group not found, company setting '$label': no data" \
+        '.success == false and (.error | contains("Excluded group")) and (has("companies") | not)'
+    get "$NOFIN_KEY" '/companies'
+    status_is "without the Finance permission, excluded group not found, company setting '$label': 403" 403
+    ok 'the permission is checked before the excluded group' '. == {success: false, error: "Finance permission required"}'
+done
+setting excludedGroupName 'Technical accounts'
 
 # --- Finance permission -------------------------------------------------------
+classification 'Société'
 get "$NOFIN_KEY" '/companies'
 status_is 'without the Finance permission: 403' 403
 ok 'the refusal carries no data' '. == {success: false, error: "Finance permission required"}'
-# With the field table away, any read of the fields fails: a 403 shows nothing was read.
-sql <<<"RENAME TABLE family_custom_master TO kl301_master_aside" || { echo "FAIL: cannot rename the field table"; exit 1; }
-companies
-status_is 'field table away: a Finance account gets 500' 500
-get "$NOFIN_KEY" '/companies'
-status_is 'without the Finance permission: 403 before any read' 403
-restore_field_table
+
+# --- GET /church --------------------------------------------------------------
+config sChurchTaxId '  TAXID-000-42  '
+church
+status_is 'GET /church answers 200' 200
+ok 'the tax ID, trimmed, and nothing else' '. == {success: true, taxId: "TAXID-000-42"}'
+
+get "$NOFIN_KEY" '/church'
+status_is 'GET /church without the Finance permission: 403' 403
+ok 'GET /church refusal carries no tax ID' '. == {success: false, error: "Finance permission required"}'
+
+# no_tax_id <description>
+no_tax_id() {
+    church
+    status_is "$1: 200" 200
+    ok "$1: taxId is null" '. == {success: true, taxId: null}'
+}
+config sChurchTaxId ''
+no_tax_id 'empty tax ID'
+config sChurchTaxId '   '
+no_tax_id 'tax ID with only spaces'
+unset_config sChurchTaxId
+no_tax_id 'tax ID without a row'
 
 # --- GET /ping ----------------------------------------------------------------
-for name in familyCompanyField familyRegistrationField familyLegalFormField familyEmailField; do
-    sql <<<"DELETE FROM config_cfg WHERE cfg_name = 'plugin.custom-routes.$name'" || { echo "FAIL: cannot remove $name"; exit 1; }
+for label in '' 'Société' 'zz-unknown-label'; do
+    classification "$label"
+    get "$FIN_KEY" '/ping'
+    ok "ping, company setting '$label': configured, no configuration error" \
+        '.configured == true and .configurationError == null'
 done
-get "$FIN_KEY" '/ping'
-ok 'ping without the company settings: configured, no configuration error' \
-    '.configured == true and .configurationError == null'
-companies
-ok 'no company setting at all: the four keys are unavailable' \
-    '. == {success: true, unavailableFields: ["company", "registrationNumber", "legalForm", "email"], companies: []}'
-setting familyCompanyField 'zz-missing-field'
-get "$FIN_KEY" '/ping'
-ok 'ping with a company setting that names no field: unchanged' '.configured == true and .configurationError == null'
-all_settings
+
+# --- plugin.json --------------------------------------------------------------
+STATUS='-'
+BODY="$(cat "$(dirname "$0")/../plugins/custom-routes/plugin.json")"
+ok 'plugin.json declares these settings only' \
+    '[.settings[].key] == ["personExternalIdField", "familyExternalIdField", "excludedGroupName", "companyClassificationName"]'
+ok 'the company setting is an optional text' \
+    '.settings[] | select(.key == "companyClassificationName") | .type == "text" and .required == false'
 
 # --- No value in the log ------------------------------------------------------
+# One internal error on purpose, so that there is a log entry to read.
+classification 'Société'
+sql <<<"RENAME TABLE list_lst TO kl316_list_aside;" || { echo "FAIL: cannot rename the list table"; exit 1; }
+companies
+status_is 'classification list away: 500' 500
+restore_list_table
 LOG="$(eval "$CRM_LOG" 2>/dev/null)"
-if [ -z "$LOG" ]; then
-    STATUS='-'; BODY='CRM_LOG printed nothing'; fail 'the ChurchCRM log can be read'
+# Here-strings, not pipes: under pipefail, grep -q leaving early breaks the pipe and hides a match.
+if grep -qF 'custom-routes: internal error' <<<"$LOG"; then
+    pass 'the ChurchCRM log holds the internal error'
+else
+    STATUS='-'; BODY='CRM_LOG does not show the internal error'; fail 'the ChurchCRM log can be read'
 fi
-for secret in 123456789 'contact@zeta.example' 'Zeta Works' '12 Example Street' 'zz-missing-field'; do
-    if printf '%s' "$LOG" | grep -qF -- "$secret"; then
-        STATUS='-'; BODY="the log contains a value: $secret"; fail 'no company value in the log'
+for secret in 123456789 999999999 'contact@zeta.example' 'Zeta Works' '12 Example Street' TAXID-000-42 \
+    'Example Bakery' 'Closed Company' 'Exampletown' 'Société' 'société' 'Societe' 'zz-unknown-label' 'Unused status' \
+    'Only elsewhere' 'Twin' 'Technical accounts' 'zz-missing-group'; do
+    if grep -qF -- "$secret" <<<"$LOG"; then
+        STATUS='-'; BODY="the log contains a value: $secret"; fail 'no company value, tax ID or setting value in the log'
     fi
 done
-pass 'no company value in the log'
+pass 'no company value, tax ID or setting value in the log'
 
 echo "all scenarios passed ($PASSED checks)"

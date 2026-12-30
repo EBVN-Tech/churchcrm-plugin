@@ -63,12 +63,11 @@ class CustomRoutesPlugin extends AbstractPlugin
     }
 
     /**
-     * Name of the custom field a setting designates, for the settings that
-     * have no default (empty: not set).
+     * Label of the classification that marks a person as a company (empty: none).
      */
-    public function getFieldName(string $setting): string
+    public function getCompanyClassificationName(): string
     {
-        return trim($this->getConfigValue($setting));
+        return trim($this->getConfigValue('companyClassificationName'));
     }
 
     /**
