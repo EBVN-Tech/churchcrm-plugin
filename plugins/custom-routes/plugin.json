@@ -32,6 +32,34 @@
             "type": "text",
             "required": false,
             "help": "Exact name of a ChurchCRM group whose members (technical accounts…) are never returned or editable, except that Finance accounts see their names and can credit them payments. Empty: none."
+        },
+        {
+            "key": "familyCompanyField",
+            "label": "Company field (families)",
+            "type": "text",
+            "required": false,
+            "help": "Name of the True / False family custom field that marks a company. Empty: no company is listed."
+        },
+        {
+            "key": "familyRegistrationField",
+            "label": "Registration number field (families)",
+            "type": "text",
+            "required": false,
+            "help": "Name of the family custom field that holds the registration number of a company. Empty: not returned."
+        },
+        {
+            "key": "familyLegalFormField",
+            "label": "Legal form field (families)",
+            "type": "text",
+            "required": false,
+            "help": "Name of the family custom field (drop-down or text) that holds the legal form of a company. Empty: not returned."
+        },
+        {
+            "key": "familyEmailField",
+            "label": "Company email field (families)",
+            "type": "text",
+            "required": false,
+            "help": "Name of the family custom field that holds the email of a company. Empty: not returned."
         }
     ],
     "menuItems": [],
