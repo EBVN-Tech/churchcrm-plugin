@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.14.0](https://github.com/EBVN-Tech/churchcrm-plugin/compare/custom-routes-v0.13.0...custom-routes-v0.14.0) (2026-12-30)
+
+
+### Features
+
+* **custom-routes:** list companies by GET /companies [KL-301] ([#42](https://github.com/EBVN-Tech/churchcrm-plugin/issues/42)) ([cab44e3](https://github.com/EBVN-Tech/churchcrm-plugin/commit/cab44e3032d19a33f145b3162d757156ad012483))
+
 ## [0.13.0](https://github.com/EBVN-Tech/churchcrm-plugin/compare/custom-routes-v0.12.0...custom-routes-v0.13.0) (2026-12-29)
 
 
