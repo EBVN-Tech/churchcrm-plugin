@@ -95,26 +95,6 @@ class CustomFields
     }
 
     /**
-     * The field with that name, if the account may use it: null when the name
-     * is empty, names no field or several, or the field's security forbids it.
-     *
-     * @return array{code: string, typeId: int, special: int}|null
-     */
-    public static function usableByName(string $kind, string $name, User $user): ?array
-    {
-        $code = $name === '' ? null : self::codeByName($kind, $name);
-        if ($code === null) {
-            return null;
-        }
-        $def = self::definitions($kind)[$code];
-        if (!self::isAllowed($user, $def['security'])) {
-            return null;
-        }
-
-        return ['code' => $code, 'typeId' => $def['typeId'], 'special' => $def['special']];
-    }
-
-    /**
      * ID of the existing record that holds this external ID.
      */
     public static function findByExternalId(ConnectionInterface $con, string $kind, string $code, string $externalId): ?int

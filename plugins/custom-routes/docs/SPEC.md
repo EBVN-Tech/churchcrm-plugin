@@ -30,7 +30,7 @@ guess a match (by email or by name).
 | Route | Required permission |
 |---|---|
 | `GET /persons`, `GET /families` | none beyond a valid key (ChurchCRM gives read access to records to every account) |
-| `GET /companies` | Finance, plus the security of each field |
+| `GET /companies`, `GET /church` | Finance |
 | `POST /person`, `POST /family` | AddRecords |
 | `PATCH /person/{id}`, `PATCH /family/{id}` | EditRecords |
 | `GET /person/{id}/custom`, `GET /family/{id}/custom` | security of each field |
@@ -68,14 +68,10 @@ did what.
 | `personExternalIdField` | `ext-id` | Name of the person custom field that holds the external ID |
 | `familyExternalIdField` | `ext-id` | Name of the family custom field that holds the external ID |
 | `excludedGroupName` | empty | Exact name of a ChurchCRM group whose members (technical accounts…) are never returned or editable (two exceptions for payments, see below) |
-| `familyCompanyField` | empty | Name of the True / False family custom field that marks a company (see `GET /companies`) |
-| `familyRegistrationField` | empty | Name of the family custom field that holds the registration number of a company |
-| `familyLegalFormField` | empty | Name of the family custom field (drop-down or text) that holds the legal form of a company |
-| `familyEmailField` | empty | Name of the family custom field that holds the email of a company |
+| `companyClassificationName` | empty | Exact label of the ChurchCRM classification that marks a person as a company (see `GET /companies`) |
 
-The four company settings have no default and are optional: they change nothing in
-`configured` or `configurationError`, and only `GET /companies` reads them. The security of
-the company fields must allow the key's account to read them.
+`companyClassificationName` is optional: it changes nothing in `configured` or
+`configurationError`, and only `GET /companies` reads it.
 
 Both external ID fields must be created in ChurchCRM (type "Text Field (50 char)"),
 with Admin security so that they stay hidden. The plugin finds them
@@ -163,30 +159,43 @@ the field is neither read nor written (a body that sends it gets a 422).
 
 ### `GET /companies`
 
-The families that are companies: those whose `familyCompanyField` is true. Needs the Finance
-permission (`403` otherwise, before anything is read).
+The persons that are companies: those whose classification (ChurchCRM list 1) has the label
+set in `companyClassificationName`. Needs the Finance permission (`403` otherwise).
 
 ```json
-{ "success": true, "unavailableFields": ["email"], "companies": [
-  { "id": 310, "name": "Example Bakery", "address1": "12 Example Street", "address2": null,
-    "zip": "00000", "city": "Exampletown", "active": true, "memberCount": 0, "envelope": 310,
+{ "success": true, "unavailableFields": [], "companies": [
+  { "id": 412, "name": "Example Bakery", "address1": "12 Example Street", "address2": null,
+    "zip": "00000", "city": "Exampletown", "active": true, "envelope": 310,
     "registrationNumber": "123456789", "legalForm": "SARL", "email": null } ] }
 ```
 
-- Every company, deactivated ones included (`active: false`), sorted by `id`. A family whose
-  company field is false or empty is not listed.
-- `memberCount`: every person of the family, inactive persons and members of the excluded group
-  included. The excluded group changes nothing else here: no person is named.
-- `envelope`: the family's envelope number, `null` without one. It is read from the family, so it
+- Every person with that classification, deactivated ones included (`active: false`), sorted by
+  `id`, which is a person id. Families are never listed. Members of the excluded group are not
+  returned.
+- A company record uses the person's name fields: `name` is the first name,
+  `registrationNumber` the middle name, `legalForm` the last name.
+- `address1`, `address2`, `zip`, `city` and `email` are the person's own: a family's address is
+  never used instead.
+- `envelope`: the person's envelope number, `null` without one. It is read from the person, so it
   is returned on any ChurchCRM version and while person envelope numbers are off.
-- `registrationNumber`, `legalForm`, `email`: the family custom fields named by the settings. A
-  drop-down field gives the label of the chosen option (`null` if that option no longer exists).
-- An empty value is `null`, address lines included.
-- `unavailableFields`: what cannot be used, among `company`, `registrationNumber`, `legalForm`
-  and `email`, in that order: the setting is empty, names no family field or several, or the
-  field's security forbids it to the account. `company` is also listed when that field is not of
-  the True / False type. The value of an unavailable field is `null`. Without a usable company
-  field, `companies` is empty and the answer is still `200`.
+- Text is trimmed; a value with nothing left is `null`, `name` included.
+- The label is compared exactly with the setting, case and accents included, once the setting
+  is trimmed. When the setting is empty, or no classification or several have that label,
+  `unavailableFields` is `["company"]`, `companies` is empty and the answer is still `200`.
+  `unavailableFields` is `[]` otherwise, including when no person has the classification.
+- Checks, in this order: Finance permission (`403`), excluded group (`503` if it is set but not
+  found, even with an empty company setting), classification.
+
+### `GET /church`
+
+The church's tax ID, to issue receipts. Needs the Finance permission (`403` otherwise).
+
+```json
+{ "success": true, "taxId": "00-0000000" }
+```
+
+`taxId` is ChurchCRM's `sChurchTaxId` setting, trimmed, `null` when it is empty or not set. Its
+format is not checked.
 
 ### `GET /payments?from=YYYY-MM-DD`
 
@@ -676,8 +685,9 @@ silently.
 - Responses and error messages never return a received value,
   only field names. Only exception: `GET …/custom`, which
   returns the values the account is allowed to read, `GET /persons/custom/{code}`, which
-  returns one field for every person, `GET /companies`, which returns the name, address, envelope
-  number and company fields of each company (Finance permission), `GET /payments`, which returns amounts, comments and
+  returns one field for every person, `GET /companies`, which returns the name, address, email,
+  envelope number, registration number and legal form of each company (Finance permission), `GET /church`,
+  which returns the church's tax ID (Finance permission), `GET /payments`, which returns amounts, comments and
   check numbers (Finance permission), `GET /excluded-persons`, which returns the names of the
   excluded group (Finance permission), and `GET /envelopes`, which returns envelope numbers, a
   donor identifier (Finance permission). `POST /payments` never echoes what it received, except that
@@ -730,7 +740,7 @@ with fictional data (see the header of the script for the environment; `seed` cr
 accounts, fields and funds). The hook scenarios also need the test-only plugin of
 `tests/hook-probe/` (never released) installed on that instance. It writes to the database: never run it on a real instance.
 
-Companies (`/companies`): `scripts/test-company-routes.sh`, on a disposable ChurchCRM 7.9.0 or
+Companies and church (`/companies`, `/church`): `scripts/test-company-routes.sh`, on a disposable ChurchCRM 7.9.0 or
 later (`seed` on a fresh database, then the scenarios). Same warning: it writes to the database.
 
 Envelope routes (`/envelopes`, `/person/{id}/envelope`, `personEnvelopes` of `/ping`):

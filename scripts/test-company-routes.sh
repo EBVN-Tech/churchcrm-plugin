@@ -6,8 +6,8 @@
 #
 # Run it ONLY against a disposable ChurchCRM 7.9.0 or later test instance (for
 # example a local Docker one) with the custom-routes plugin enabled. It writes to
-# the database: the plugin settings, the classification list, the church tax ID
-# and the person envelope settings.
+# the database: the plugin settings, the classification list (its table is renamed
+# for a moment), the church tax ID and the person envelope settings.
 # "seed" expects a fresh database, not one seeded by another test script.
 #
 # Environment:
@@ -131,6 +131,10 @@ unset_config() {
 # setting <plugin setting> <value>
 setting() { config "plugin.custom-routes.$1" "$2"; }
 classification() { setting companyClassificationName "$1"; }
+
+restore_list_table() { sql <<<"RENAME TABLE IF EXISTS kl316_list_aside TO list_lst;" >/dev/null 2>&1; }
+trap restore_list_table EXIT
+restore_list_table
 
 classification 'Société'
 setting excludedGroupName 'Technical accounts'
@@ -262,9 +266,17 @@ ok 'the company setting is an optional text' \
     '.settings[] | select(.key == "companyClassificationName") | .type == "text" and .required == false'
 
 # --- No value in the log ------------------------------------------------------
+# One internal error on purpose, so that there is a log entry to read.
+classification 'Société'
+sql <<<"RENAME TABLE list_lst TO kl316_list_aside;" || { echo "FAIL: cannot rename the list table"; exit 1; }
+companies
+status_is 'classification list away: 500' 500
+restore_list_table
 LOG="$(eval "$CRM_LOG" 2>/dev/null)"
-if [ -z "$LOG" ]; then
-    STATUS='-'; BODY='CRM_LOG printed nothing'; fail 'the ChurchCRM log can be read'
+if printf '%s' "$LOG" | grep -qF 'custom-routes: internal error'; then
+    pass 'the ChurchCRM log holds the internal error'
+else
+    STATUS='-'; BODY='CRM_LOG does not show the internal error'; fail 'the ChurchCRM log can be read'
 fi
 for secret in 123456789 999999999 'contact@zeta.example' 'Zeta Works' '12 Example Street' TAXID-000-42 \
     'Société' 'zz-unknown-label' 'Unused status' 'Only elsewhere' 'zz-missing-group'; do

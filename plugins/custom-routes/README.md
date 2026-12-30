@@ -61,7 +61,8 @@ Base: `/plugins/custom-routes`. Fields, responses and errors in detail: [`docs/S
 |---|---|---|---|
 | `GET` | `/ping` | checks the installation and settings; `personEnvelopes` tells whether person envelope numbers are on | valid key |
 | `GET` | `/{persons,families}` | full lists, excluding the excluded group | valid key |
-| `GET` | `/companies` | the families flagged as companies, with their envelope number, registration number, legal form and email | Finance + security of each field |
+| `GET` | `/companies` | the persons whose classification marks them as a company, with their address, envelope number, registration number, legal form and email | Finance |
+| `GET` | `/church` | the church's tax ID | Finance |
 | `POST` | `/{person,family}` | creates a record (idempotent by `externalId`) | AddRecords |
 | `PATCH` | `/{person,family}/{id}` | updates the fields sent | EditRecords |
 | `GET` | `/{person,family}/{id}/custom` | reads the allowed custom fields | security of each field |
@@ -103,14 +104,12 @@ administrator, so a service account cannot correct a note typed in ChurchCRM its
 | `personExternalIdField` | `ext-id` | person custom field that holds the external ID |
 | `familyExternalIdField` | `ext-id` | family custom field that holds the external ID |
 | `excludedGroupName` | empty | group whose members are never returned or editable, with two exceptions for Finance accounts: `/excluded-persons` lists their `id` and `name`, and `/payments` accepts and returns them as `personId` |
-| `familyCompanyField` | empty | True / False family custom field that marks a company; empty: `/companies` lists none |
-| `familyRegistrationField` | empty | family custom field with the registration number of a company |
-| `familyLegalFormField` | empty | family custom field (drop-down or text) with the legal form of a company |
-| `familyEmailField` | empty | family custom field with the email of a company (ChurchCRM 7.9.0 families have none) |
+| `companyClassificationName` | empty | classification that marks a person as a company; empty: `/companies` lists none |
 
-The four company settings are optional and have no default. A company field that is not set,
-not found, duplicated or forbidden to the key's account is listed in `unavailableFields` by
-`/companies`; the other routes are not affected.
+A company is a person record with that classification: first name = company name, middle name =
+registration number, last name = legal form. The label must match exactly, case and accents
+included. When it is empty, or no classification or several have it, `/companies` answers an
+empty list with `"unavailableFields": ["company"]`; the other routes are not affected.
 
 An external ID field or an excluded group that is not found, or duplicated, makes the routes
 that depend on it answer `503`: no write without an external ID, no record that should have been hidden.
@@ -122,12 +121,12 @@ What the plugin can and cannot do:
 | Capability | Used | Detail |
 |---|---|---|
 | New HTTP routes | yes | only behind ChurchCRM's API key check; each write also checks the key account's permissions |
-| Database read | yes | persons, families, custom fields, lists, events, attendance, payments, funds and envelope numbers (Finance permission) |
+| Database read | yes | persons, families, custom fields, lists, events and attendance; with the Finance permission, payments, funds, envelope numbers, companies and the church's tax ID |
 | Database write | yes | Propel models; custom field values with prepared SQL statements (values bound, column names taken from ChurchCRM's own field definitions); a person's envelope number through ChurchCRM's `EnvelopeService`; payments through ChurchCRM's `PledgeWriter`, serialized by a MySQL named lock, and the link from each payment's `externalId` to its key in the plugin's own table `custom_routes_payment_link` (created on first use) |
 | Outbound network calls | no | |
 | File system writes | no | |
 | Shell, `eval`, `unserialize` | no | |
-| Stored secrets | no | settings hold field and group names only |
+| Stored secrets | no | settings hold field, group and classification names only |
 | ChurchCRM hooks, cron, UI injection | no | |
 
 Logs hold the route, the method and the error type, never a value received or an

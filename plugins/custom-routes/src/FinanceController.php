@@ -3,6 +3,7 @@
 namespace ChurchCRM\Plugins\CustomRoutes;
 
 use ChurchCRM\Authentication\AuthenticationManager;
+use ChurchCRM\dto\ChurchMetaData;
 use ChurchCRM\dto\PledgeGroupInput;
 use ChurchCRM\model\ChurchCRM\DonationFundQuery;
 use ChurchCRM\model\ChurchCRM\FamilyQuery;
@@ -18,9 +19,9 @@ use Propel\Runtime\Connection\ConnectionWrapper;
 use Propel\Runtime\Propel;
 
 /**
- * Finance routes: payments (read, create once), donation funds (read) and the
- * persons of the excluded group (read). Each method returns [HTTP code, JSON body]
- * or throws an HttpException.
+ * Finance routes: payments (read, create once), donation funds (read), the
+ * persons of the excluded group (read) and the church's tax ID (read). Each method
+ * returns [HTTP code, JSON body] or throws an HttpException.
  *
  * All need the Finance permission of the API key's account, as ChurchCRM's
  * own finance pages do. No amount, comment or check number is ever logged or
@@ -137,6 +138,20 @@ class FinanceController
         }
 
         return [200, ['success' => true, 'count' => count($items), 'items' => $items]];
+    }
+
+    /**
+     * The church's tax ID (ChurchCRM's sChurchTaxId), null when it is not set. Its
+     * format is not checked: the calling application decides what it accepts.
+     *
+     * @return array{0: int, 1: array<string, mixed>}
+     */
+    public function church(): array
+    {
+        $this->requireFinance();
+        $taxId = ChurchMetaData::getChurchTaxId();
+
+        return [200, ['success' => true, 'taxId' => $taxId === '' ? null : $taxId]];
     }
 
     /**
