@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.15.0](https://github.com/EBVN-Tech/churchcrm-plugin/compare/custom-routes-v0.14.0...custom-routes-v0.15.0) (2026-12-30)
+
+
+### ⚠ BREAKING CHANGES
+
+* **custom-routes:** GET /companies returns persons instead of families, so id is a person id. memberCount and the four family company settings are removed.
+
+### Features
+
+* **custom-routes:** read companies from person records [KL-316] ([#45](https://github.com/EBVN-Tech/churchcrm-plugin/issues/45)) ([1c59688](https://github.com/EBVN-Tech/churchcrm-plugin/commit/1c5968850dedaa88409fa7c61f1cd98ebfb79fec)), refs [#44](https://github.com/EBVN-Tech/churchcrm-plugin/issues/44)
+
 ## [0.14.0](https://github.com/EBVN-Tech/churchcrm-plugin/compare/custom-routes-v0.13.0...custom-routes-v0.14.0) (2026-12-30)
 
 
