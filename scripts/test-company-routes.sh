@@ -273,14 +273,16 @@ companies
 status_is 'classification list away: 500' 500
 restore_list_table
 LOG="$(eval "$CRM_LOG" 2>/dev/null)"
-if printf '%s' "$LOG" | grep -qF 'custom-routes: internal error'; then
+# Here-strings, not pipes: under pipefail, grep -q leaving early breaks the pipe and hides a match.
+if grep -qF 'custom-routes: internal error' <<<"$LOG"; then
     pass 'the ChurchCRM log holds the internal error'
 else
     STATUS='-'; BODY='CRM_LOG does not show the internal error'; fail 'the ChurchCRM log can be read'
 fi
 for secret in 123456789 999999999 'contact@zeta.example' 'Zeta Works' '12 Example Street' TAXID-000-42 \
-    'Société' 'zz-unknown-label' 'Unused status' 'Only elsewhere' 'zz-missing-group'; do
-    if printf '%s' "$LOG" | grep -qF -- "$secret"; then
+    'Example Bakery' 'Closed Company' 'Exampletown' 'Société' 'société' 'Societe' 'zz-unknown-label' 'Unused status' \
+    'Only elsewhere' 'Twin' 'Technical accounts' 'zz-missing-group'; do
+    if grep -qF -- "$secret" <<<"$LOG"; then
         STATUS='-'; BODY="the log contains a value: $secret"; fail 'no company value, tax ID or setting value in the log'
     fi
 done
