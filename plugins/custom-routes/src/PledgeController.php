@@ -2,7 +2,6 @@
 
 namespace ChurchCRM\Plugins\CustomRoutes;
 
-use ChurchCRM\Authentication\AuthenticationManager;
 use ChurchCRM\dto\SystemConfig;
 use ChurchCRM\model\ChurchCRM\PledgeQuery;
 use Propel\Runtime\ActiveQuery\Criteria;
@@ -38,7 +37,7 @@ class PledgeController
      */
     public function pledges($year): array
     {
-        $this->requireFinance();
+        FinanceSupport::requireFinance();
         $year = $this->validateYear($year);
         $this->requireCalendarFiscalYear();
 
@@ -73,12 +72,12 @@ class PledgeController
             $lines[$id] ??= [
                 'key' => (string) $row->getGroupKey(),
                 'fundId' => (int) $row->getFundId(),
-                'personId' => self::idOrNull($row->getPerId()),
-                'familyId' => self::idOrNull($row->getFamId()),
+                'personId' => FinanceSupport::idOrNull($row->getPerId()),
+                'familyId' => FinanceSupport::idOrNull($row->getFamId()),
                 'amount' => '',
                 'date' => (string) $row->getDate('Y-m-d'),
             ];
-            $cents[$id] = ($cents[$id] ?? 0) + self::cents((string) $row->getAmount());
+            $cents[$id] = ($cents[$id] ?? 0) + FinanceSupport::cents((string) $row->getAmount());
         }
         foreach ($cents as $id => $total) {
             $lines[$id]['amount'] = self::decimal($total);
@@ -107,12 +106,12 @@ class PledgeController
         $given = [];
         $cents = [];
         foreach ($rows as $row) {
-            $personId = self::idOrNull($row->getPerId());
-            $familyId = self::idOrNull($row->getFamId());
+            $personId = FinanceSupport::idOrNull($row->getPerId());
+            $familyId = FinanceSupport::idOrNull($row->getFamId());
             $fundId = (int) $row->getFundId();
             $id = $personId . '|' . $familyId . '|' . $fundId;
             $given[$id] ??= ['personId' => $personId, 'familyId' => $familyId, 'fundId' => $fundId, 'amount' => ''];
-            $cents[$id] = ($cents[$id] ?? 0) + self::cents((string) $row->getAmount());
+            $cents[$id] = ($cents[$id] ?? 0) + FinanceSupport::cents((string) $row->getAmount());
         }
         foreach ($cents as $id => $total) {
             $given[$id]['amount'] = self::decimal($total);
@@ -159,28 +158,6 @@ class PledgeController
         if (SystemConfig::getIntValue('iFYMonth') > 1) {
             throw new HttpException(409, 'Fiscal year not supported', ['fiscalYear' => 'must start in January']);
         }
-    }
-
-    /**
-     * @throws HttpException 403 without the Finance permission
-     */
-    private function requireFinance(): void
-    {
-        if (!AuthenticationManager::getCurrentUser()->isFinanceEnabled()) {
-            throw new HttpException(403, 'Finance permission required');
-        }
-    }
-
-    /** A ChurchCRM reference column: NULL or 0 both mean none. */
-    private static function idOrNull(int|string|null $id): ?int
-    {
-        return (int) $id > 0 ? (int) $id : null;
-    }
-
-    /** One stored decimal(8,2) amount in cents, so that sums stay exact. */
-    private static function cents(string $amount): int
-    {
-        return (int) round((float) $amount * 100);
     }
 
     private static function decimal(int $cents): string
