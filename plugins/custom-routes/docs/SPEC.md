@@ -426,9 +426,11 @@ payment. Needs the Finance permission, checked before anything is read (`403` ot
 before anything is read (`403` otherwise). One pledge is one group key and fund, as in
 `GET /pledges`. They write `Pledge` rows only, through ChurchCRM's `PledgeWriter`: a payment is
 never created, changed or deleted, and ChurchCRM records each write in its finance audit log.
-Two writes go through the Propel model instead, in the same transaction: removing one fund of a
-pledge with no donor, which the writer refuses to write (recorded in the audit log too), and
-turning a family stored as `0` (data from before ChurchCRM 7.9.3) into `NULL` before the writer runs.
+Three writes go through the Propel model instead, in the same transaction: removing one fund of a
+pledge with no donor, which the writer refuses to write; giving each row of a key its own date,
+payment method and schedule back after the writer gave them all the same; and turning a family
+stored as `0` (data from before ChurchCRM 7.9.3) into `NULL` before the writer runs. The first two
+are recorded in the audit log too.
 
 - The body is a JSON object (`400` otherwise). A field that is missing, unknown or of the wrong
   form is a `422` naming it, without the received value, and nothing is written.
@@ -470,11 +472,14 @@ turning a family stored as `0` (data from before ChurchCRM 7.9.3) into `NULL` be
 Sets the amount of the pledge (`key`, `fundId`) and its fund, `newFundId`, equal to `fundId` to
 change the amount only. `200 { "success": true, "key": "…" }`, the same key.
 
-- Donor, recorded family, fiscal year, date, payment method, comment, schedule, installment amount
-  and the other funds of the key do not change. A non-deductible part above the new amount is
+- Donor, recorded family, fiscal year, date, payment method, check number, comment, schedule,
+  installment amount and the other funds of the key do not change, also when the rows of the key
+  differ there (two pledges ChurchCRM 7.8.0 stored under one key). A new fund takes those of the
+  pledge it replaces. A non-deductible part above the new amount is
   brought down to it. ChurchCRM's last-edit date and editor are updated on every row of the key.
 - Rows the key holds twice for one fund (data from ChurchCRM 7.8.0) become one row of the amount
-  sent, with their comments, non-deductible and installment amounts together.
+  sent, with the date, payment method and schedule of the first, and their comments, non-deductible
+  and installment amounts together (no installment amount when the first has none).
 - The same request again after it succeeded: `200`, nothing is written. A `fundId` the key no
   longer has is accepted when the key holds `newFundId` at that amount.
 - `newFundId` already pledged by the same donor for the same year, under this key or another:
@@ -497,9 +502,6 @@ For `PUT /pledges` and `POST /pledges/delete`:
 - A key whose rows mix a payment and a pledge, several donors or several fiscal years: `409` with
   `fields.key` = `shared`, nothing is written. ChurchCRM writes every row of a key at once, so such
   a pledge can only be corrected in ChurchCRM.
-- ChurchCRM writes the date, payment method and schedule once for a whole key. Rows of one key that
-  differ there (hand-edited data, or two pledges ChurchCRM 7.8.0 stored under one key) all take
-  the first row's after a change or a partial deletion.
 - ChurchCRM 7.9.3 refuses to write a key where a fund has a non-deductible part above its amount.
   When that is another fund of the key: `500`, nothing is written, until that fund is corrected in
   ChurchCRM or removed with `POST /pledges/delete`.

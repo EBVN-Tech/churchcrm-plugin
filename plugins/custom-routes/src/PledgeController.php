@@ -41,6 +41,15 @@ class PledgeController
     private const FISCAL_YEAR_OFFSET = 1996;
     /** plg_GroupKey is a varchar(64). */
     private const MAX_KEY_LENGTH = 64;
+    /**
+     * What PledgeWriter::replace() takes from one input for every row it writes, and
+     * the installment amount, which it drops when that input has no period.
+     * TransferReference exists since ChurchCRM 7.9.3.
+     */
+    private const ROW_FIELDS = [
+        'Date', 'Method', 'Schedule', 'CheckNo', 'TransferReference', 'ScanString', 'AutId',
+        'FirstInstallment', 'LastInstallment', 'InstallmentAmount', 'ImportBatchId',
+    ];
 
     /**
      * The pledges of the fiscal year, one element per group key and fund, and the
@@ -169,7 +178,7 @@ class PledgeController
                 $allocations = array_map(self::keptAllocation(...), self::rowsOutside($rows, $fundId));
                 $allocations[] = self::changedAllocation($current, $newFundId, $cents);
                 $writer = PledgeWriter::forCurrentUser();
-                $this->rewrite($writer, $key, $rows, $allocations, $con);
+                $this->rewrite($writer, $key, $rows, $current[0], $allocations, $con);
 
                 return $writer;
             }
@@ -215,7 +224,7 @@ class PledgeController
                 } elseif (self::isDonorless(self::donorOf($rows[0]))) {
                     $this->removeRows($key, $rows, $removed, $con);
                 } else {
-                    $this->rewrite($writer, $key, $rows, array_map(self::keptAllocation(...), $kept), $con);
+                    $this->rewrite($writer, $key, $rows, $kept[0], array_map(self::keptAllocation(...), $kept), $con);
                 }
 
                 return $writer;
@@ -276,52 +285,89 @@ class PledgeController
     /**
      * Writes the group again through ChurchCRM's writer: the rows left out of
      * $allocations are deleted. Who gave is not sent, so the writer keeps the donor
-     * and the recorded family; the fields one group shares are those of its first row.
+     * and the recorded family. The writer gives every row the same date, method,
+     * schedule…: each row it kept then gets its own back, and a row it added keeps
+     * those of $source.
      *
      * @param non-empty-list<Pledge> $rows every row of the key, locked
+     * @param Pledge $source the row of $rows the input is made from
      * @param list<Allocation> $allocations
      */
-    private function rewrite(PledgeWriter $writer, string $key, array $rows, array $allocations, ConnectionInterface $con): void
+    private function rewrite(PledgeWriter $writer, string $key, array $rows, Pledge $source, array $allocations, ConnectionInterface $con): void
     {
+        $own = [];
         foreach ($rows as $row) {
             // "No family" stored as 0 before ChurchCRM 7.9.3: the writer would look for family 0.
             if ($row->getFamId() === 0) {
                 $row->setFamId(null)->save($con);
             }
+            $own[(int) $row->getId()] = array_intersect_key($row->toArray(), array_flip(self::ROW_FIELDS));
         }
-        $first = $rows[0];
+        // By row id, 0 for the row the writer adds: a merged row holds the amounts of several.
+        $installments = array_column($allocations, 'installmentAmount', 'rowId');
+
         $input = PledgeGroupInput::fromPayload((object) [
             'type' => 'Pledge',
-            'Date' => $first->getDate('Y-m-d'),
-            'FYID' => $first->getFyId(),
-            'iMethod' => $first->getMethod(),
-            'schedule' => $first->getSchedule(),
-            'iCheckNo' => $first->getCheckNo(),
-            'tScanString' => $first->getScanString(),
-            'iAutID' => $first->getAutId(),
+            'Date' => $source->getDate('Y-m-d'),
+            'FYID' => $source->getFyId(),
+            'iMethod' => $source->getMethod(),
+            'schedule' => $source->getSchedule(),
+            'iCheckNo' => $source->getCheckNo(),
+            'tScanString' => $source->getScanString(),
+            'iAutID' => $source->getAutId(),
             // Absent from ChurchCRM 7.9.0, so not read through its getter.
-            'transferReference' => $first->toArray()['TransferReference'] ?? null,
+            'transferReference' => $source->toArray()['TransferReference'] ?? null,
         ]);
-        $input->firstInstallment = $first->getFirstInstallment('Y-m-d');
-        $input->lastInstallment = $first->getLastInstallment('Y-m-d');
+        $input->firstInstallment = $source->getFirstInstallment('Y-m-d');
+        $input->lastInstallment = $source->getLastInstallment('Y-m-d');
         $input->funds = $allocations;
         $writer->replace($key, $input);
+
+        $written = (new FinanceAuditService())->snapshotGroup($key, $con);
+        $restored = false;
+        foreach ($this->keyRows($key, $con, true) as $row) {
+            $id = (int) $row->getId();
+            $fields = $own[$id] ?? $own[(int) $source->getId()];
+            // As the column is read, a decimal text: a float would always look like a change.
+            $installment = $installments[isset($own[$id]) ? $id : 0];
+            $fields['InstallmentAmount'] = $installment === null ? null : number_format($installment, 2, '.', '');
+            $row->fromArray($fields);
+            if ($row->isModified()) {
+                $row->save($con);
+                $restored = true;
+            }
+        }
+        // The writer logged the rows as it wrote them: the log must end on what is stored.
+        if ($restored) {
+            $this->recordEdit($key, $written, $con);
+        }
     }
 
     /**
      * Deletes some rows of a pledge that has no donor, which PledgeWriter::replace()
-     * refuses to write, and records it in the finance audit log as an edit.
+     * refuses to write, and records it in the finance audit log.
      *
      * @param list<Pledge> $rows every row of the key, locked
      * @param list<Pledge> $removed
      */
     private function removeRows(string $key, array $rows, array $removed, ConnectionInterface $con): void
     {
-        $audit = new FinanceAuditService();
         $before = array_map(FinanceAuditService::snapshotRow(...), $rows);
         foreach ($removed as $row) {
             $row->delete($con);
         }
+        $this->recordEdit($key, $before, $con);
+    }
+
+    /**
+     * Logs a change made outside PledgeWriter in the finance audit log, as the
+     * writer logs an edit.
+     *
+     * @param array<int, array<string, mixed>> $before the rows of the key before the change
+     */
+    private function recordEdit(string $key, array $before, ConnectionInterface $con): void
+    {
+        $audit = new FinanceAuditService();
         $audit->record(
             'pledge.update',
             FinanceAuditService::ENTITY_PLEDGE_GROUP,
@@ -481,7 +527,8 @@ class PledgeController
             $cents,
             min($cents, (int) round($nonDeductible * 100)),
             implode(' ', $comments),
-            $installments === [] ? null : (int) round(array_sum($installments) * 100),
+            // No installment amount when the first row, whose schedule stays, has none.
+            $merged[0]['installmentAmount'] === null ? null : (int) round(array_sum($installments) * 100),
             // PledgeWriter refuses a row id under another fund: 0 asks for a new row.
             (int) $current[0]->getFundId() === $newFundId ? $merged[0]['rowId'] : 0
         );
