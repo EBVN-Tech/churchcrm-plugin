@@ -498,7 +498,8 @@ For `PUT /pledges` and `POST /pledges/delete`:
   `fields.key` = `shared`, nothing is written. ChurchCRM writes every row of a key at once, so such
   a pledge can only be corrected in ChurchCRM.
 - ChurchCRM writes the date, payment method and schedule once for a whole key. Rows of one key that
-  differ there (hand-edited data) all take the first row's after a change or a partial deletion.
+  differ there (hand-edited data, or two pledges ChurchCRM 7.8.0 stored under one key) all take
+  the first row's after a change or a partial deletion.
 - ChurchCRM 7.9.3 refuses to write a key where a fund has a non-deductible part above its amount.
   When that is another fund of the key: `500`, nothing is written, until that fund is corrected in
   ChurchCRM or removed with `POST /pledges/delete`.
