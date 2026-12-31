@@ -2,7 +2,6 @@
 
 namespace ChurchCRM\Plugins\CustomRoutes;
 
-use ChurchCRM\Authentication\AuthenticationManager;
 use ChurchCRM\dto\ChurchMetaData;
 use ChurchCRM\dto\PledgeGroupInput;
 use ChurchCRM\model\ChurchCRM\DonationFundQuery;
@@ -15,7 +14,6 @@ use ChurchCRM\Service\PledgeWriter;
 use ChurchCRM\Utils\FiscalYearUtils;
 use Propel\Runtime\ActiveQuery\Criteria;
 use Propel\Runtime\Connection\ConnectionInterface;
-use Propel\Runtime\Connection\ConnectionWrapper;
 use Propel\Runtime\Propel;
 
 /**
@@ -33,15 +31,9 @@ use Propel\Runtime\Propel;
 class FinanceController
 {
     private const EXTERNAL_ID_PATTERN = '/^[A-Za-z0-9_-]{1,50}$/D';
-    private const AMOUNT_PATTERN = '/^[0-9]{1,6}(\.[0-9]{1,2})?$/D';
     private const METHODS = ['CASH', 'CHECK', 'BANKDRAFT'];
     /** plg_CheckNo is a bigint(16): 16 digits at most. */
     private const CHECK_NUMBER_PATTERN = '/^[0-9]{1,16}$/D';
-    private const LOCK_SECONDS = 10;
-    /** As PledgeWriter since ChurchCRM 7.9.3: creations can deadlock more than once. */
-    private const CREATE_ATTEMPTS = 5;
-    /** ER_CHECKREAD and ER_LOCK_DEADLOCK: the database cancelled the transaction. */
-    private const CONFLICT_CODES = [1020, 1213];
     private const FIELDS = ['externalId', 'date', 'personId', 'familyId', 'method', 'checkNumber', 'fundId', 'amount', 'lines', 'comment'];
     private const LINE_KEYS = ['fundId', 'amount'];
     private const MIN_LINES = 2;
@@ -67,7 +59,7 @@ class FinanceController
      */
     public function payments($from): array
     {
-        $this->requireFinance();
+        FinanceSupport::requireFinance();
         if (!is_string($from) || !RecordSchema::isIsoDate($from)) {
             throw new HttpException(422, 'Invalid data', ['from' => 'YYYY-MM-DD date expected']);
         }
@@ -88,8 +80,8 @@ class FinanceController
                     'key' => $key,
                     'id' => (int) $row->getId(),
                     'date' => (string) $row->getDate('Y-m-d'),
-                    'familyId' => self::idOrNull($row->getFamId()),
-                    'personId' => self::idOrNull($row->getPerId()),
+                    'familyId' => FinanceSupport::idOrNull($row->getFamId()),
+                    'personId' => FinanceSupport::idOrNull($row->getPerId()),
                     'method' => $row->getMethod(),
                     'checkNumber' => null,
                     'total' => 0.0,
@@ -126,7 +118,7 @@ class FinanceController
      */
     public function funds(): array
     {
-        $this->requireFinance();
+        FinanceSupport::requireFinance();
 
         $items = [];
         foreach (DonationFundQuery::create()->orderByName()->find() as $fund) {
@@ -148,7 +140,7 @@ class FinanceController
      */
     public function church(): array
     {
-        $this->requireFinance();
+        FinanceSupport::requireFinance();
         $taxId = ChurchMetaData::getChurchTaxId();
 
         return [200, ['success' => true, 'taxId' => $taxId === '' ? null : $taxId]];
@@ -163,7 +155,7 @@ class FinanceController
      */
     public function excludedPersons(): array
     {
-        $this->requireFinance();
+        FinanceSupport::requireFinance();
         $ids = $this->plugin->getExcludedPersonIds();
         if ($ids === null) {
             throw new HttpException(503, (string) $this->plugin->getConfigurationError());
@@ -196,7 +188,7 @@ class FinanceController
      */
     public function createPayment($body): array
     {
-        $this->requireFinance();
+        FinanceSupport::requireFinance();
         if (!is_array($body) || (array_is_list($body) && !empty($body))) {
             throw new HttpException(400, 'JSON object body expected');
         }
@@ -217,19 +209,19 @@ class FinanceController
         $held = [];
         try {
             foreach ($lockNames as $lockName) {
-                if (!$this->acquireLock($con, $lockName)) {
+                if (!FinanceTransaction::acquireLock($con, $lockName)) {
                     throw new HttpException(503, 'Payment creation busy, retry');
                 }
                 $held[] = $lockName;
             }
             // After the locks: the transaction must see what their previous holder committed.
-            [$key, $created, $writer] = $this->transactionRetryingConflicts(
+            [$key, $created, $writer] = FinanceTransaction::transactionRetryingConflicts(
                 $con,
                 fn () => $this->recordPayment($payment, $payload, $con)
             );
         } finally {
             foreach (array_reverse($held) as $lockName) {
-                $this->releaseLock($con, $lockName);
+                FinanceTransaction::releaseLock($con, $lockName);
             }
         }
         // Only after the commit: a rolled back payment must announce nothing. The writer
@@ -269,77 +261,6 @@ class FinanceController
         PaymentLinks::insert($payment['externalId'], $key, $con);
 
         return [$key, true, $writer];
-    }
-
-    /**
-     * Runs $work in a transaction, and again from the start when the database cancelled
-     * it for a conflict, up to CREATE_ATTEMPTS times, as ChurchCRM's TransactionConflict
-     * does (7.9.3, absent from 7.9.0). $work must leave nothing outside the database: a
-     * cancelled attempt must announce nothing. Instance pooling is off meanwhile, so
-     * that an attempt does not reuse a row a cancelled one read or changed.
-     *
-     * @template T
-     *
-     * @param \Closure(): T $work
-     *
-     * @return T
-     */
-    private function transactionRetryingConflicts(ConnectionInterface $con, \Closure $work): mixed
-    {
-        $turnedOff = Propel::disableInstancePooling();
-        try {
-            for ($attempt = 1;; $attempt++) {
-                $con->beginTransaction();
-                try {
-                    $result = $work();
-                    $con->commit();
-
-                    return $result;
-                } catch (\Throwable $e) {
-                    try {
-                        $this->cancelTransaction($con);
-                    } catch (\Throwable) {
-                        // The attempt's error is the one to report, and without a
-                        // rollback there is no other attempt.
-                        throw $e;
-                    }
-                    if ($attempt >= self::CREATE_ATTEMPTS || !self::isConflict($e)) {
-                        throw $e;
-                    }
-                    usleep(random_int(10, 50) * 1000 * $attempt);
-                }
-            }
-        } finally {
-            if ($turnedOff) {
-                Propel::enableInstancePooling();
-            }
-        }
-    }
-
-    /**
-     * forceRollBack() and not rollBack(): after a conflict PDO can answer that no
-     * transaction is open, rollBack() then does nothing without an error, and the next
-     * beginTransaction() would open none.
-     */
-    private function cancelTransaction(ConnectionInterface $con): void
-    {
-        if ($con instanceof ConnectionWrapper) {
-            $con->forceRollBack();
-        } else {
-            $con->rollBack();
-        }
-    }
-
-    /** True when the error, or one it wraps, is a conflict the database reported. */
-    private static function isConflict(\Throwable $e): bool
-    {
-        for ($cause = $e; $cause !== null; $cause = $cause->getPrevious()) {
-            if ($cause instanceof \PDOException && in_array((int) ($cause->errorInfo[1] ?? 0), self::CONFLICT_CODES, true)) {
-                return true;
-            }
-        }
-
-        return false;
     }
 
     /**
@@ -437,7 +358,7 @@ class FinanceController
         try {
             (new FinancialService())->validateChecks($withoutPerson);
         } catch (\Throwable $e) {
-            if (self::isConflict($e)) {
+            if (FinanceTransaction::isConflict($e)) {
                 throw $e;
             }
             if ($e->getCode() === 401) {
@@ -523,7 +444,7 @@ class FinanceController
 
         if ($person !== null) {
             // "No family" is 0 before ChurchCRM 7.9.3, NULL since.
-            $own = self::idOrNull($person->getFamId());
+            $own = FinanceSupport::idOrNull($person->getFamId());
             if ($familySent && $familyId !== $own) {
                 $errors['personId'] = 'not in this family';
             }
@@ -599,7 +520,7 @@ class FinanceController
             $errors['fundId'] = 'existing fund ID expected';
         }
         $amount = $body['amount'] ?? null;
-        if (is_string($amount) && self::isAmount($amount)) {
+        if (is_string($amount) && FinanceSupport::isAmount($amount)) {
             $line['amount'] = $amount;
         } else {
             $errors['amount'] = 'decimal text from 0.01 to 999999.99, 2 decimals at most';
@@ -632,7 +553,7 @@ class FinanceController
                 return [];
             }
             $lines[] = $line;
-            $totalCents += self::cents($line['amount']);
+            $totalCents += FinanceSupport::cents($line['amount']);
         }
         if (count(array_unique(array_column($lines, 'fundId'))) !== count($lines)) {
             $errors['lines'] = 'each fund at most once';
@@ -661,17 +582,11 @@ class FinanceController
         }
         $fundId = $item['fundId'] ?? null;
         $amount = $item['amount'] ?? null;
-        if (!is_int($fundId) || !is_string($amount) || !self::isAmount($amount) || DonationFundQuery::create()->findPk($fundId) === null) {
+        if (!is_int($fundId) || !is_string($amount) || !FinanceSupport::isAmount($amount) || DonationFundQuery::create()->findPk($fundId) === null) {
             return null;
         }
 
         return ['fundId' => $fundId, 'amount' => $amount];
-    }
-
-    /** A ChurchCRM reference column: NULL or 0 both mean none. */
-    private static function idOrNull(int|string|null $id): ?int
-    {
-        return (int) $id > 0 ? (int) $id : null;
     }
 
     /**
@@ -683,17 +598,6 @@ class FinanceController
         $number = ltrim($number, '0');
 
         return $number === '' ? null : $number;
-    }
-
-    /** Decimal text, 0.01 to 999999.99, 2 decimals at most, no sign, no exponent. */
-    private static function isAmount(string $value): bool
-    {
-        return preg_match(self::AMOUNT_PATTERN, $value) === 1 && self::cents($value) >= 1;
-    }
-
-    private static function cents(string $amount): int
-    {
-        return (int) round((float) $amount * 100);
     }
 
     /**
@@ -716,46 +620,20 @@ class FinanceController
         foreach ($rows as $row) {
             if (
                 (string) $row->getDate('Y-m-d') !== $payment['date']
-                || self::idOrNull($row->getPerId()) !== $payment['personId']
-                || ($payment['familySent'] && self::idOrNull($row->getFamId()) !== $payment['familyId'])
+                || FinanceSupport::idOrNull($row->getPerId()) !== $payment['personId']
+                || ($payment['familySent'] && FinanceSupport::idOrNull($row->getFamId()) !== $payment['familyId'])
                 || $row->getMethod() !== $payment['method']
                 || self::canonicalCheckNumber((string) $row->getCheckNo()) !== $payment['checkNumber']
                 || (string) $row->getComment() !== $payment['comment']
             ) {
                 return false;
             }
-            $stored[] = [(int) $row->getFundId(), self::cents((string) $row->getAmount())];
+            $stored[] = [(int) $row->getFundId(), FinanceSupport::cents((string) $row->getAmount())];
         }
         sort($stored);
-        $asked = array_map(fn (array $line) => [$line['fundId'], self::cents($line['amount'])], $payment['lines']);
+        $asked = array_map(fn (array $line) => [$line['fundId'], FinanceSupport::cents($line['amount'])], $payment['lines']);
         sort($asked);
 
         return $stored === $asked;
-    }
-
-    private function acquireLock(ConnectionInterface $con, string $name): bool
-    {
-        $stmt = $con->prepare('SELECT GET_LOCK(?, ' . self::LOCK_SECONDS . ')');
-        $stmt->execute([$name]);
-        $row = $stmt->fetch(\PDO::FETCH_NUM);
-
-        return is_array($row) && (int) $row[0] === 1;
-    }
-
-    private function releaseLock(ConnectionInterface $con, string $name): void
-    {
-        $stmt = $con->prepare('SELECT RELEASE_LOCK(?)');
-        $stmt->execute([$name]);
-    }
-
-    /**
-     * @throws HttpException 403 without the Finance permission (also when the
-     *                       Finance module is turned off in ChurchCRM)
-     */
-    private function requireFinance(): void
-    {
-        if (!AuthenticationManager::getCurrentUser()->isFinanceEnabled()) {
-            throw new HttpException(403, 'Finance permission required');
-        }
     }
 }
