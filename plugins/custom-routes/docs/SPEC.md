@@ -15,7 +15,8 @@ the `person.created`, `person.updated`, `family.created`,
 `family_fam`.
 Payments are written by ChurchCRM's own `FinancialService` (see `POST /payments`),
 never by SQL into `pledge_plg`. A person's envelope number is written by ChurchCRM's own
-`EnvelopeService` (see `PUT /person/{id}/envelope`).
+`EnvelopeService` (see `PUT /person/{id}/envelope`). Pledges are written by ChurchCRM's
+`PledgeWriter` (see `POST /pledges`).
 
 The calling application decides itself between creation and update:
 it keeps the ChurchCRM ID returned on creation. No known
@@ -38,7 +39,7 @@ guess a match (by email or by name).
 | `PATCH /person/{id}/properties` | EditRecords |
 | `GET /lists/{id}` | none beyond a valid key |
 | `GET /payments`, `POST /payments`, `GET /funds`, `GET /excluded-persons` | Finance (`User::isFinanceEnabled()`) |
-| `GET /pledges` | Finance |
+| `GET /pledges`, `POST /pledges`, `PUT /pledges`, `POST /pledges/delete` | Finance |
 | `GET /persons/custom/{code}` | security of the field |
 | `GET /envelopes` | Finance |
 | `PUT /person/{id}/envelope` | Finance **and** EditRecords |
@@ -118,6 +119,9 @@ the payment is a table of the plugin (see its section).
 Since 0.7.1, the response adds `doNotEmailPropertyId` and `doNotSmsPropertyId` (integer, or `null` if not set).
 Since 0.9.0, it adds `noteEdit: true`: a calling application can turn a feature on as soon as
 the plugin is installed, without comparing version numbers or probing a route for a `404`.
+
+The response also has `pledges: true` when the four `/pledges` routes below are there, as `noteEdit`
+does for the note edit.
 
 Checks the installation: `personEnvelopes` (see below), `version`, `userId`, `addRecords`, `editRecords`,
 `configured`, `configurationError`, `excludedGroup` (configured name) and
@@ -404,6 +408,7 @@ payment. Needs the Finance permission, checked before anything is read (`403` ot
 - `pledges`: the `Pledge` rows of the year, one element per group key (`key`) and fund, so a pledge
   over two funds gives two elements. `amount` is the whole amount pledged for the year. `date` is
   `YYYY-MM-DD`. The same donor may appear twice: ChurchCRM does not make pledges unique.
+  `POST /pledges` and `PUT /pledges` refuse to create a second one; ChurchCRM's own screens do not.
 - `payments`: the `Payment` rows of the year, summed by person, family and fund, for the funds that
   have a pledge that year. Payments to other funds are left out. Donors who pledged nothing are
   included: the caller decides which elements face a pledge.
@@ -414,6 +419,81 @@ payment. Needs the Finance permission, checked before anything is read (`403` ot
 - `year` without pledges: `200` with `"pledges": []` and `"payments": []`.
 - The order of the elements is not part of the contract.
 - `key` identifies a pledge. Do not log it or put it in a URL.
+
+### Writing pledges: what the three routes share
+
+`POST /pledges`, `PUT /pledges` and `POST /pledges/delete` need the Finance permission, checked
+before anything is read (`403` otherwise). One pledge is one group key and fund, as in
+`GET /pledges`. They write `Pledge` rows only, through ChurchCRM's `PledgeWriter`: a payment is
+never created, changed or deleted, and ChurchCRM records each write in its finance audit log.
+
+- The body is a JSON object (`400` otherwise). A field that is missing, unknown or of the wrong
+  form is a `422` naming it, without the received value, and nothing is written.
+- When the fiscal year starts after January (`iFYMonth` above 1): `409` with `fields.fiscalYear` =
+  `must start in January`.
+- `amount` is decimal text from `"0.01"` to `"999999.99"`, 2 decimals at most: the whole amount
+  pledged for the year.
+- Each write runs under a MySQL named lock per donor, fund and fiscal year
+  (`sha1('pledge|person|<personId>|<fundId>|<fiscal year id>')`, or `family|<familyId>` for a
+  pledge without person), in one transaction, run again after a database conflict. Lock not
+  obtained within 10 seconds: `503`, nothing is written.
+- The donor of a pledge is its person, else its family (a pledge entered in ChurchCRM without
+  person). A family's own pledge does not count as a pledge of its members.
+- `key` is sent in the body, never in the URL. Do not log it.
+
+### `POST /pledges`
+
+```json
+{ "personId": 12, "fundId": 1, "year": 2026, "amount": "1200.00", "date": "2026-01-15" }
+```
+
+- `personId`: an existing person. The pledge is recorded in the family they have, or none.
+- `fundId`: an existing fund, active or not.
+- `year`: the calendar year pledged for, an integer from 1997 to 2155. It sets the fiscal year,
+  whatever `date` says.
+- `date`: `YYYY-MM-DD`, the date of the pledge.
+- `201 { "success": true, "key": "…" }`. The row has no payment method, schedule, comment or
+  non-deductible part. ChurchCRM's `donation.received` hook fires after the commit.
+- The person already has a pledge for this fund and year, whatever its amount: `409` with
+  `fields.pledge` = `already recorded`, nothing is written. Two members of one family may each
+  pledge to the same fund. Simultaneous requests give one `201` and one `409`.
+
+### `PUT /pledges`
+
+```json
+{ "key": "…", "fundId": 1, "newFundId": 2, "amount": "1500.00" }
+```
+
+Sets the amount of the pledge (`key`, `fundId`) and its fund, `newFundId`, equal to `fundId` to
+change the amount only. `200 { "success": true, "key": "…" }`, the same key.
+
+- Donor, recorded family, fiscal year, date, payment method, comment, schedule, installment amount
+  and the other funds of the key do not change. A non-deductible part above the new amount is
+  brought down to it. ChurchCRM's last-edit date and editor are updated on every row of the key.
+- Rows the key holds twice for one fund (data from ChurchCRM 7.8.0) become one row of the amount
+  sent, with their comments, non-deductible and installment amounts together.
+- The same request again after it succeeded: `200`, nothing is written. A `fundId` the key no
+  longer has is accepted when the key holds `newFundId` at that amount.
+- `newFundId` already pledged by the same donor for the same year, under this key or another:
+  `409` with `fields.pledge` = `already recorded`. Changing the amount only stays possible when
+  ChurchCRM already holds such a duplicate.
+- A pledge with neither person nor family: `409` with `fields.donor` = `missing`. Its deletion works.
+
+### `POST /pledges/delete`
+
+```json
+{ "key": "…", "fundId": 1 }
+```
+
+Removes this fund from the pledge: `200 { "success": true, "key": "…" }`. The other funds of the
+key stay; the last one takes the pledge with it. The same request again: `404`.
+
+For `PUT /pledges` and `POST /pledges/delete`:
+
+- Unknown key, fund that the key does not have, or key of a payment: `404`.
+- A key whose rows mix a payment and a pledge, several donors or several fiscal years: `409` with
+  `fields.key` = `shared`, nothing is written. ChurchCRM writes every row of a key at once, so such
+  a pledge can only be corrected in ChurchCRM.
 
 ### `GET /funds`
 
@@ -702,12 +782,12 @@ Body: `{ "success": false, "error": "…", "fields": { "email": "invalid format"
 | `401` | Invalid key (handled by ChurchCRM) |
 | `302` | Missing key: ChurchCRM redirects to its login page. The client does not follow redirects and treats this case as an authentication failure |
 | `403` | Missing permission, on the route or on a custom field |
-| `404` | Person or family not found |
-| `409` | `GET /pledges`: the fiscal year does not start in January; `POST /payments`: the `externalId` already exists with another content, with other capitals, or for a payment deleted in ChurchCRM since; `PUT /person/{id}/envelope`: number already held, or person envelope numbers turned off |
+| `404` | Person or family not found; `PUT /pledges`, `POST /pledges/delete`: no such pledge, or the key of a payment |
+| `409` | The `/pledges` routes: the fiscal year does not start in January; `POST /pledges`, `PUT /pledges`: the donor already has a pledge for this fund and year; `PUT /pledges`, `POST /pledges/delete`: the key mixes payments, donors or fiscal years; `PUT /pledges`: pledge without donor; `POST /payments`: the `externalId` already exists with another content, with other capitals, or for a payment deleted in ChurchCRM since; `PUT /person/{id}/envelope`: number already held, or person envelope numbers turned off |
 | `422` | Validation, unknown field, no field sent |
 | `500` | Internal error (`"Internal error"`, details in the ChurchCRM log) |
 | `501` | Envelope routes on a ChurchCRM before 7.9.2 |
-| `503` | Plugin not configured (external ID field missing or duplicated); excluded group not found or duplicated, on a route that depends on it (`GET /excluded-persons` included); `POST /payments`: lock not obtained within 10 seconds |
+| `503` | Plugin not configured (external ID field missing or duplicated); excluded group not found or duplicated, on a route that depends on it (`GET /excluded-persons` included); `POST /payments` and the `/pledges` writes: lock not obtained within 10 seconds |
 
 An unknown JSON field gives `422`: a typo must not go through
 silently.
@@ -721,7 +801,8 @@ silently.
   envelope number, registration number and legal form of each company (Finance permission), `GET /church`,
   which returns the church's tax ID (Finance permission), `GET /payments`, which returns amounts, comments and
   check numbers (Finance permission), `GET /pledges`, which returns pledged and paid amounts and pledge keys
-  (Finance permission), `GET /excluded-persons`, which returns the names of the
+  (Finance permission), `POST /pledges`, `PUT /pledges` and `POST /pledges/delete`, which return the key of
+  the pledge written (Finance permission), `GET /excluded-persons`, which returns the names of the
   excluded group (Finance permission), and `GET /envelopes`, which returns envelope numbers, a
   donor identifier (Finance permission). `POST /payments` never echoes what it received, except that
   the key of a check starts with its number.
@@ -773,8 +854,9 @@ with fictional data (see the header of the script for the environment; `seed` cr
 accounts, fields and funds). The hook scenarios also need the test-only plugin of
 `tests/hook-probe/` (never released) installed on that instance. It writes to the database: never run it on a real instance.
 
-Pledges (`GET /pledges`): `scripts/test-pledge-routes.sh`, on a disposable ChurchCRM 7.9.0 or later
-(`seed` on a fresh database, then the scenarios). Same warning: it writes to the database.
+Pledges (`GET`, `POST`, `PUT /pledges`, `POST /pledges/delete`): `scripts/test-pledge-routes.sh`, on a
+disposable ChurchCRM 7.9.0 or later (`seed` on a fresh database, then the scenarios). Its hook scenarios
+also need the test-only plugin of `tests/hook-probe/`. Same warning: it writes to the database.
 
 Companies and church (`/companies`, `/church`): `scripts/test-company-routes.sh`, on a disposable ChurchCRM 7.9.0 or
 later (`seed` on a fresh database, then the scenarios). Same warning: it writes to the database.

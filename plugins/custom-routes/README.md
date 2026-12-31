@@ -59,7 +59,7 @@ Base: `/plugins/custom-routes`. Fields, responses and errors in detail: [`docs/S
 
 | Method | Route | Purpose | Required permission |
 |---|---|---|---|
-| `GET` | `/ping` | checks the installation and settings; `personEnvelopes` tells whether person envelope numbers are on | valid key |
+| `GET` | `/ping` | checks the installation and settings; `pledges` tells that the pledge routes are there, `personEnvelopes` tells whether person envelope numbers are on | valid key |
 | `GET` | `/{persons,families}` | full lists, excluding the excluded group | valid key |
 | `GET` | `/companies` | the persons whose classification marks them as a company, with their address, envelope number, registration number, legal form and email | Finance |
 | `GET` | `/church` | the church's tax ID | Finance |
@@ -72,6 +72,9 @@ Base: `/plugins/custom-routes`. Fields, responses and errors in detail: [`docs/S
 | `GET` | `/payments?from=YYYY-MM-DD` | payments since a date, one element per payment (several fund lines), with its `personId`, its `checkNumber` and the `externalId` the route was given | Finance |
 | `POST` | `/payments` | creates a payment once per `externalId`, credited to a family (`familyId`) or a person (`personId`), over one fund (`fundId`, `amount`) or 2 to 10 (`lines`) (the response carries the key ChurchCRM generated; same request again: same payment, `409` if the content differs; a `CHECK` payment takes a `checkNumber`, recorded once per family and per person, and is refused without one when ChurchCRM requires it; the key of a check carries its number: do not log it or put it in a URL) | Finance |
 | `GET` | `/pledges?year=YYYY` | the pledges of one year, one element per pledge and fund, with the payments of that year to the pledged funds summed by person, family and fund; `409` when the fiscal year does not start in January | Finance |
+| `POST` | `/pledges` | records a pledge of a person for one fund and year, once: a second one is a `409` | Finance |
+| `PUT` | `/pledges` | changes the amount or the fund of a pledge, under the same key; the same request again changes nothing | Finance |
+| `POST` | `/pledges/delete` | removes one fund from a pledge (a `POST`, so that the key stays out of the URL) | Finance |
 | `GET` | `/funds` | donation funds, active or not | Finance |
 | `GET` | `/excluded-persons` | the excluded group and its members, `id` and `name` only, to choose who payouts are credited to | Finance |
 | `GET` | `/persons/custom/{code}` | one person custom field for every person where it is filled | security of the field |
@@ -123,7 +126,7 @@ What the plugin can and cannot do:
 |---|---|---|
 | New HTTP routes | yes | only behind ChurchCRM's API key check; each write also checks the key account's permissions |
 | Database read | yes | persons, families, custom fields, lists, events and attendance; with the Finance permission, payments, pledges, funds, envelope numbers, companies and the church's tax ID |
-| Database write | yes | Propel models; custom field values with prepared SQL statements (values bound, column names taken from ChurchCRM's own field definitions); a person's envelope number through ChurchCRM's `EnvelopeService`; payments through ChurchCRM's `PledgeWriter`, serialized by a MySQL named lock, and the link from each payment's `externalId` to its key in the plugin's own table `custom_routes_payment_link` (created on first use) |
+| Database write | yes | Propel models; custom field values with prepared SQL statements (values bound, column names taken from ChurchCRM's own field definitions); a person's envelope number through ChurchCRM's `EnvelopeService`; pledges and payments through ChurchCRM's `PledgeWriter`, serialized by a MySQL named lock (only when a pledge has no donor, one of its funds is removed through the Propel model and logged in the finance audit log), and the link from each payment's `externalId` to its key in the plugin's own table `custom_routes_payment_link` (created on first use) |
 | Outbound network calls | no | |
 | File system writes | no | |
 | Shell, `eval`, `unserialize` | no | |

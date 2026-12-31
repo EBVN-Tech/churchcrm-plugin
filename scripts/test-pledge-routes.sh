@@ -302,7 +302,7 @@ dump() {
     sql <<<"SELECT CONCAT_WS('|', plg_GroupKey, plg_fundID, IFNULL(NULLIF(plg_PerID, 0), '-'), IFNULL(NULLIF(plg_FamID, 0), '-'),
         plg_FYID, plg_date, plg_amount, plg_NonDeductible, IFNULL(plg_comment, '-'), IFNULL(plg_method, '-'),
         IFNULL(plg_schedule, '-'), IFNULL(plg_installment_amount, '-'), IFNULL(plg_first_installment, '-'),
-        IFNULL(plg_last_installment, '-'), IFNULL(plg_CheckNo, '-'), IFNULL(plg_scanString, '-'), plg_PledgeOrPayment)
+        IFNULL(plg_last_installment, '-'), IFNULL(plg_CheckNo, '-'), IFNULL(plg_scanString, '-'), plg_PledgeOrPayment) AS line
         FROM pledge_plg WHERE ${1:-1 = 1} ORDER BY plg_GroupKey, plg_fundID, plg_plgID" | tail -n +2
 }
 # Every column of every row: proves that nothing at all was written.

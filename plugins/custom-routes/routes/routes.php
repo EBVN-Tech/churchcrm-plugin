@@ -75,6 +75,8 @@ $app->get('/custom-routes/ping', function (Request $request, Response $response)
         // Capabilities, so a calling application can enable a feature as soon as the plugin
         // is installed, without comparing version numbers or probing a route for a 404.
         'noteEdit' => true,
+        // The four /pledges routes are there.
+        'pledges' => true,
         // null before ChurchCRM 7.9.2, else whether person envelope numbers are turned on.
         'personEnvelopes' => EnvelopeController::personEnvelopesState(),
         'configured' => $plugin->isConfigured(),
@@ -150,6 +152,18 @@ $app->get('/custom-routes/funds', function (Request $request, Response $response
 // Pledges of one year, with what was paid to the pledged funds (Finance permission).
 $app->get('/custom-routes/pledges', function (Request $request, Response $response) use ($pledges, $respond): Response {
     return $respond($request, $response, fn () => $pledges->pledges($request->getQueryParams()['year'] ?? null));
+});
+
+// Records, changes and removes a pledge (Finance permission). The key is sent in
+// the body, never in the address.
+$app->post('/custom-routes/pledges', function (Request $request, Response $response) use ($pledges, $respond): Response {
+    return $respond($request, $response, fn () => $pledges->createPledge($request->getParsedBody()));
+});
+$app->put('/custom-routes/pledges', function (Request $request, Response $response) use ($pledges, $respond): Response {
+    return $respond($request, $response, fn () => $pledges->updatePledge($request->getParsedBody()));
+});
+$app->post('/custom-routes/pledges/delete', function (Request $request, Response $response) use ($pledges, $respond): Response {
+    return $respond($request, $response, fn () => $pledges->deletePledge($request->getParsedBody()));
 });
 
 // The church's tax ID, to issue receipts (Finance permission).
