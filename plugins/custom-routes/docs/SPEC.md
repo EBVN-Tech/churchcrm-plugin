@@ -426,6 +426,9 @@ payment. Needs the Finance permission, checked before anything is read (`403` ot
 before anything is read (`403` otherwise). One pledge is one group key and fund, as in
 `GET /pledges`. They write `Pledge` rows only, through ChurchCRM's `PledgeWriter`: a payment is
 never created, changed or deleted, and ChurchCRM records each write in its finance audit log.
+Two writes go through the Propel model instead, in the same transaction: removing one fund of a
+pledge with no donor, which the writer refuses to write (recorded in the audit log too), and
+turning a family stored as `0` (data from before ChurchCRM 7.9.3) into `NULL` before the writer runs.
 
 - The body is a JSON object (`400` otherwise). A field that is missing, unknown or of the wrong
   form is a `422` naming it, without the received value, and nothing is written.
@@ -494,6 +497,11 @@ For `PUT /pledges` and `POST /pledges/delete`:
 - A key whose rows mix a payment and a pledge, several donors or several fiscal years: `409` with
   `fields.key` = `shared`, nothing is written. ChurchCRM writes every row of a key at once, so such
   a pledge can only be corrected in ChurchCRM.
+- ChurchCRM writes the date, payment method and schedule once for a whole key. Rows of one key that
+  differ there (hand-edited data) all take the first row's after a change or a partial deletion.
+- ChurchCRM 7.9.3 refuses to write a key where a fund has a non-deductible part above its amount.
+  When that is another fund of the key: `500`, nothing is written, until that fund is corrected in
+  ChurchCRM or removed with `POST /pledges/delete`.
 
 ### `GET /funds`
 
