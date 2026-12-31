@@ -79,8 +79,8 @@ INSERT INTO pledge_plg (plg_plgID, plg_FamID, plg_PerID, plg_FYID, plg_date, plg
  (101, 1,    5,    30, '2026-01-15', $SECRET_AMOUNT, 'CASH', '$SECRET_COMMENT', 'Pledge', 1, 0, '$SECRET_KEY'),
  (102, 1,    5,    30, '2026-01-15', 50.50,   'CASH', '', 'Pledge', 2, 0, '$SECRET_KEY'),
  (103, NULL, 9,    30, '2025-12-31', 120,     'CASH', '', 'Pledge', 1, 0, 'k-erin'),
- (104, 0,    10,   30, '2026-02-01', 0.10,    'CASH', '', 'Pledge', 1, 0, 'k-finn'),
- (105, 0,    10,   30, '2026-02-01', 0.20,    'CASH', '', 'Pledge', 1, 0, 'k-finn'),
+ (104, NULL, 10,   30, '2026-02-01', 0.10,    'CASH', '', 'Pledge', 1, 0, 'k-finn'),
+ (105, NULL, 10,   30, '2026-02-01', 0.20,    'CASH', '', 'Pledge', 1, 0, 'k-finn'),
  (106, 2,    NULL, 30, '2026-03-01', 10,      'CASH', '', 'Pledge', 1, 0, 'k-fam'),
 -- Pledges of other fiscal years, one of them dated in 2026.
  (107, 1,    5,    28, '2024-06-01', 10,      'CASH', '', 'Pledge', 3, 0, 'k-2024'),
@@ -93,9 +93,9 @@ INSERT INTO pledge_plg (plg_plgID, plg_FamID, plg_PerID, plg_FYID, plg_date, plg
  (205, 1,    5,    30, '2026-03-10', 61.37,   'CASH', '', 'Payment', 2, 0, 'g3'),
  (206, 1,    6,    30, '2026-04-01', 5,       'CASH', '', 'Payment', 1, 0, 'g5'),
  (207, NULL, 9,    30, '2026-04-01', 40,      'CASH', '', 'Payment', 1, 0, 'g6'),
- (208, 0,    9,    30, '2026-05-01', 2,       'CASH', '', 'Payment', 1, 0, 'g7'),
- (209, 0,    10,   30, '2026-05-01', 7,       'CASH', '', 'Payment', 1, 0, 'g8'),
- (210, 2,    0,    30, '2026-05-01', 8,       'CASH', '', 'Payment', 1, 0, 'g9'),
+ (208, NULL, 9,    30, '2026-05-01', 2,       'CASH', '', 'Payment', 1, 0, 'g7'),
+ (209, NULL, 10,   30, '2026-05-01', 7,       'CASH', '', 'Payment', 1, 0, 'g8'),
+ (210, 2,    NULL, 30, '2026-05-01', 8,       'CASH', '', 'Payment', 1, 0, 'g9'),
  (211, NULL, NULL, 30, '2026-05-01', 3,       'CASH', '', 'Payment', 1, 0, 'g10'),
 -- Another fiscal year (dated in 2026), and a fund not promised for 2026.
  (212, 1,    5,    29, '2026-01-01', 500,     'CASH', '', 'Payment', 1, 0, 'g11'),
@@ -103,6 +103,10 @@ INSERT INTO pledge_plg (plg_plgID, plg_FamID, plg_PerID, plg_FYID, plg_date, plg
 -- A payment older than any pledge, and one in a year without pledges.
  (214, 1,    5,    27, '2023-06-01', 12,      'CASH', '', 'Payment', 1, 0, 'g13'),
  (215, 1,    5,    29, '2025-06-01', 12,      'CASH', '', 'Payment', 3, 0, 'g14');
+-- Before ChurchCRM 7.9.3, "no family" and "no person" can also be stored as 0. The foreign
+-- keys of 7.9.3 refuse it: IGNORE then leaves NULL.
+UPDATE IGNORE pledge_plg SET plg_FamID = 0 WHERE plg_plgID IN (104, 105, 208, 209);
+UPDATE IGNORE pledge_plg SET plg_PerID = 0 WHERE plg_plgID = 210;
 SQL
 }
 
