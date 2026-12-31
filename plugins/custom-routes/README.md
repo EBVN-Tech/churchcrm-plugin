@@ -4,7 +4,7 @@
 
 **ChurchCRM plugin: the custom routes the API does not provide.**
 
-Persons, families, custom fields, events, attendance, payments and envelope numbers, under
+Persons, families, custom fields, events, attendance, payments, pledges and envelope numbers, under
 `/plugins/custom-routes/`, for an external application (intranet, sync tool).
 A route is added when a need arises.
 
@@ -71,6 +71,7 @@ Base: `/plugins/custom-routes`. Fields, responses and errors in detail: [`docs/S
 | `PATCH` | `/person/{id}/note/{noteId}` | replaces the text of a public note, whoever wrote it | EditRecords |
 | `GET` | `/payments?from=YYYY-MM-DD` | payments since a date, one element per payment (several fund lines), with its `personId`, its `checkNumber` and the `externalId` the route was given | Finance |
 | `POST` | `/payments` | creates a payment once per `externalId`, credited to a family (`familyId`) or a person (`personId`), over one fund (`fundId`, `amount`) or 2 to 10 (`lines`) (the response carries the key ChurchCRM generated; same request again: same payment, `409` if the content differs; a `CHECK` payment takes a `checkNumber`, recorded once per family and per person, and is refused without one when ChurchCRM requires it; the key of a check carries its number: do not log it or put it in a URL) | Finance |
+| `GET` | `/pledges?year=YYYY` | the pledges of one year, one element per pledge and fund, with the payments of that year to the pledged funds summed by person, family and fund; `409` when the fiscal year does not start in January | Finance |
 | `GET` | `/funds` | donation funds, active or not | Finance |
 | `GET` | `/excluded-persons` | the excluded group and its members, `id` and `name` only, to choose who payouts are credited to | Finance |
 | `GET` | `/persons/custom/{code}` | one person custom field for every person where it is filled | security of the field |
@@ -121,7 +122,7 @@ What the plugin can and cannot do:
 | Capability | Used | Detail |
 |---|---|---|
 | New HTTP routes | yes | only behind ChurchCRM's API key check; each write also checks the key account's permissions |
-| Database read | yes | persons, families, custom fields, lists, events and attendance; with the Finance permission, payments, funds, envelope numbers, companies and the church's tax ID |
+| Database read | yes | persons, families, custom fields, lists, events and attendance; with the Finance permission, payments, pledges, funds, envelope numbers, companies and the church's tax ID |
 | Database write | yes | Propel models; custom field values with prepared SQL statements (values bound, column names taken from ChurchCRM's own field definitions); a person's envelope number through ChurchCRM's `EnvelopeService`; payments through ChurchCRM's `PledgeWriter`, serialized by a MySQL named lock, and the link from each payment's `externalId` to its key in the plugin's own table `custom_routes_payment_link` (created on first use) |
 | Outbound network calls | no | |
 | File system writes | no | |

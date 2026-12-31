@@ -38,6 +38,7 @@ guess a match (by email or by name).
 | `PATCH /person/{id}/properties` | EditRecords |
 | `GET /lists/{id}` | none beyond a valid key |
 | `GET /payments`, `POST /payments`, `GET /funds`, `GET /excluded-persons` | Finance (`User::isFinanceEnabled()`) |
+| `GET /pledges` | Finance |
 | `GET /persons/custom/{code}` | security of the field |
 | `GET /envelopes` | Finance |
 | `PUT /person/{id}/envelope` | Finance **and** EditRecords |
@@ -383,6 +384,37 @@ Send `fundId` and `amount` (one fund) **or** `lines` (several funds), never both
 - No amount, comment, check number or other received value in an error message or in the plugin's
   log.
 
+### `GET /pledges?year=YYYY`
+
+The pledges of one year, with what was paid to the pledged funds. A pledge is never counted as a
+payment. Needs the Finance permission, checked before anything is read (`403` otherwise).
+
+```json
+{ "success": true, "year": 2026, "firstYear": 2024,
+  "pledges": [ { "key": "…", "fundId": 1, "personId": 12, "familyId": 3, "amount": "1200.00", "date": "2026-01-15" } ],
+  "payments": [ { "personId": 12, "familyId": 3, "fundId": 1, "amount": "101.30" } ] }
+```
+
+- `year` is a calendar year from 1997 to 2155. Absent, not a whole number or out of range: `422`
+  with `fields.year`, without the received value.
+- A year is ChurchCRM's fiscal year `year - 1996` (`plg_FYID`). Rows are selected on it, never on
+  their date: a pledge or payment dated in another calendar year counts where its fiscal year says.
+  When the fiscal year starts after January (`iFYMonth` above 1), the calendar year does not match it:
+  `409` with `fields.fiscalYear` = `must start in January`.
+- `pledges`: the `Pledge` rows of the year, one element per group key (`key`) and fund, so a pledge
+  over two funds gives two elements. `amount` is the whole amount pledged for the year. `date` is
+  `YYYY-MM-DD`. The same donor may appear twice: ChurchCRM does not make pledges unique.
+- `payments`: the `Payment` rows of the year, summed by person, family and fund, for the funds that
+  have a pledge that year. Payments to other funds are left out. Donors who pledged nothing are
+  included: the caller decides which elements face a pledge.
+- `personId` and `familyId` are integers or `null`, never `0`. Persons of the excluded group are
+  returned like any other, as in `GET /payments`.
+- Amounts are decimal text with 2 decimals.
+- `firstYear` is the first year that has a pledge, `null` when there is none.
+- `year` without pledges: `200` with `"pledges": []` and `"payments": []`.
+- The order of the elements is not part of the contract.
+- `key` identifies a pledge. Do not log it or put it in a URL.
+
 ### `GET /funds`
 
 Every donation fund, active or not, sorted by name: `id`, `name`, `active` (boolean). Needs the
@@ -671,7 +703,7 @@ Body: `{ "success": false, "error": "…", "fields": { "email": "invalid format"
 | `302` | Missing key: ChurchCRM redirects to its login page. The client does not follow redirects and treats this case as an authentication failure |
 | `403` | Missing permission, on the route or on a custom field |
 | `404` | Person or family not found |
-| `409` | `POST /payments`: the `externalId` already exists with another content, with other capitals, or for a payment deleted in ChurchCRM since; `PUT /person/{id}/envelope`: number already held, or person envelope numbers turned off |
+| `409` | `GET /pledges`: the fiscal year does not start in January; `POST /payments`: the `externalId` already exists with another content, with other capitals, or for a payment deleted in ChurchCRM since; `PUT /person/{id}/envelope`: number already held, or person envelope numbers turned off |
 | `422` | Validation, unknown field, no field sent |
 | `500` | Internal error (`"Internal error"`, details in the ChurchCRM log) |
 | `501` | Envelope routes on a ChurchCRM before 7.9.2 |
@@ -688,7 +720,8 @@ silently.
   returns one field for every person, `GET /companies`, which returns the name, address, email,
   envelope number, registration number and legal form of each company (Finance permission), `GET /church`,
   which returns the church's tax ID (Finance permission), `GET /payments`, which returns amounts, comments and
-  check numbers (Finance permission), `GET /excluded-persons`, which returns the names of the
+  check numbers (Finance permission), `GET /pledges`, which returns pledged and paid amounts and pledge keys
+  (Finance permission), `GET /excluded-persons`, which returns the names of the
   excluded group (Finance permission), and `GET /envelopes`, which returns envelope numbers, a
   donor identifier (Finance permission). `POST /payments` never echoes what it received, except that
   the key of a check starts with its number.
@@ -739,6 +772,9 @@ calls them with `curl`, one scenario per criterion (including simultaneous reque
 with fictional data (see the header of the script for the environment; `seed` creates the
 accounts, fields and funds). The hook scenarios also need the test-only plugin of
 `tests/hook-probe/` (never released) installed on that instance. It writes to the database: never run it on a real instance.
+
+Pledges (`GET /pledges`): `scripts/test-pledge-routes.sh`, on a disposable ChurchCRM 7.9.0 or later
+(`seed` on a fresh database, then the scenarios). Same warning: it writes to the database.
 
 Companies and church (`/companies`, `/church`): `scripts/test-company-routes.sh`, on a disposable ChurchCRM 7.9.0 or
 later (`seed` on a fresh database, then the scenarios). Same warning: it writes to the database.

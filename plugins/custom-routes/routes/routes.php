@@ -11,6 +11,7 @@ use ChurchCRM\Plugins\CustomRoutes\CompanyController;
 use ChurchCRM\Plugins\CustomRoutes\EnvelopeController;
 use ChurchCRM\Plugins\CustomRoutes\FinanceController;
 use ChurchCRM\Plugins\CustomRoutes\HttpException;
+use ChurchCRM\Plugins\CustomRoutes\PledgeController;
 use ChurchCRM\Plugins\CustomRoutes\CustomRoutesPlugin;
 use ChurchCRM\Plugins\CustomRoutes\SyncController;
 use ChurchCRM\Slim\SlimUtils;
@@ -28,6 +29,7 @@ $controller = new SyncController($plugin);
 $finance = new FinanceController($plugin);
 $envelopes = new EnvelopeController($plugin);
 $companies = new CompanyController($plugin);
+$pledges = new PledgeController();
 
 /**
  * Runs an action and formats the JSON response. Logs only contain the
@@ -143,6 +145,11 @@ $app->post('/custom-routes/payments', function (Request $request, Response $resp
 
 $app->get('/custom-routes/funds', function (Request $request, Response $response) use ($finance, $respond): Response {
     return $respond($request, $response, fn () => $finance->funds());
+});
+
+// Pledges of one year, with what was paid to the pledged funds (Finance permission).
+$app->get('/custom-routes/pledges', function (Request $request, Response $response) use ($pledges, $respond): Response {
+    return $respond($request, $response, fn () => $pledges->pledges($request->getQueryParams()['year'] ?? null));
 });
 
 // The church's tax ID, to issue receipts (Finance permission).
