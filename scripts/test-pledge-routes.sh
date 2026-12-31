@@ -377,6 +377,20 @@ INSERT INTO pledge_plg (plg_plgID, plg_FamID, plg_PerID, plg_FYID, plg_date, plg
 -- Gifts.
  (501, 1,    5,    30, '2026-01-10', 25,  0,  '', 'CASH', NULL, NULL, NULL, NULL, NULL, 'Payment', 1, 'gift-a', '2020-01-01'),
  (502, NULL, 9,    30, '2026-01-10', 26,  0,  '', 'CASH', NULL, NULL, NULL, NULL, NULL, 'Payment', 1, 'gift-b', '2020-01-01');
+-- One key whose rows differ in date, method, check number and schedule, as ChurchCRM 7.8.0 could
+-- store two pledges of one family entered the same day. Fiscal year 28.
+INSERT INTO pledge_plg (plg_plgID, plg_FamID, plg_PerID, plg_FYID, plg_date, plg_amount, plg_NonDeductible, plg_comment,
+    plg_method, plg_schedule, plg_installment_amount, plg_first_installment, plg_last_installment, plg_scanString, plg_CheckNo,
+    plg_PledgeOrPayment, plg_fundID, plg_GroupKey, plg_DateLastEdited) VALUES
+ (421, 2, 7, 28, '2024-01-05', 120, 0, '', 'CHECK', 'Once',      NULL, NULL,         NULL,         NULL,     11,   'Pledge', 1, 'k-differ', '2020-01-01'),
+ (422, 2, 7, 28, '2024-02-06', 50,  0, '', 'CASH',  'Monthly',   5,    '2024-01-01', '2024-10-01', 'second', NULL, 'Pledge', 1, 'k-differ', '2020-01-01'),
+ (423, 2, 7, 28, '2024-03-07', 200, 0, '', NULL,    'Quarterly', 50,   NULL,         NULL,         NULL,     33,   'Pledge', 2, 'k-differ', '2020-01-01');
+-- The bank transfer reference exists since ChurchCRM 7.9.3.
+SET @ref = IF((SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE()
+    AND table_name = 'pledge_plg' AND column_name = 'plg_TransferReference') = 0, 'DO 0',
+    'UPDATE pledge_plg SET plg_TransferReference = ''zz-ref'' WHERE plg_plgID = 423');
+PREPARE set_ref FROM @ref;
+EXECUTE set_ref;
 -- "No family" stored as 0, as before ChurchCRM 7.9.3 (refused, so left NULL, on 7.9.3).
 UPDATE IGNORE pledge_plg SET plg_FamID = 0 WHERE plg_plgID IN (405, 409, 410, 411);
 SQL
@@ -500,6 +514,62 @@ accepted 'PUT of two rows to another fund' 200 k-multi
 rows_are 'PUT of two rows to another fund: one row on the new fund' "plg_GroupKey = 'k-multi'" \
     'k-multi|2|10|-|30|2026-02-01|7.00|0.00||-|-|-|-|-|-|-|Pledge
 k-multi|3|10|-|30|2026-02-01|40.00|3.00|first second|-|-|-|-|-|-|-|Pledge'
+
+# --- Rows of one key that differ in date, method, check number and schedule ---
+ONCE='k-differ|1|7|2|28|2024-01-05|120.00|0.00||CHECK|Once|-|-|-|11|-|Pledge'
+MONTHLY='k-differ|1|7|2|28|2024-02-06|50.00|0.00||CASH|Monthly|5.00|2024-01-01|2024-10-01|-|second|Pledge'
+quarterly() { printf 'k-differ|%s|7|2|28|2024-03-07|%s|0.00||-|Quarterly|50.00|-|-|33|-|Pledge' "$1" "$2"; }
+# The transfer reference of the fund 2 or 3 row ("-" before ChurchCRM 7.9.3, which has no such column).
+REF_COLUMNS="$(sql <<<"SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'pledge_plg' AND column_name = 'plg_TransferReference'" | tail -n +2)"
+reference_kept() {
+    if [ "$REF_COLUMNS" = 1 ]; then
+        same "$1: transfer reference kept" 'zz-ref' \
+            "$(sql <<<"SELECT plg_TransferReference AS r FROM pledge_plg WHERE plg_GroupKey = 'k-differ' AND plg_fundID <> 1" | tail -n +2)"
+    fi
+}
+audit_count() { sql <<<"SELECT COUNT(*) AS n FROM finance_audit_faud WHERE faud_EntityId = '$1'" | tail -n +2; }
+# The rows the latest audit entry of the key says it now holds.
+audit_after() {
+    sql <<<"SELECT faud_After AS a FROM finance_audit_faud WHERE faud_EntityId = '$1' ORDER BY faud_ID DESC LIMIT 1" |
+        tail -n +2 | jq -r '[.[] | [.fundId, .date, .method, .schedule, .installmentAmount] | map(. // "-") | join(" ")] | join(", ")'
+}
+
+write_rows || { echo "FAIL: cannot seed the write scenarios"; exit 1; }
+put "$(chg k-differ 2 2 250)"
+accepted 'PUT in a key whose rows differ' 200 k-differ
+rows_are 'PUT in a key whose rows differ: only the amount of that fund changes' "plg_GroupKey = 'k-differ'" \
+    "$ONCE"$'\n'"$MONTHLY"$'\n'"$(quarterly 2 250.00)"
+reference_kept 'PUT in a key whose rows differ'
+same 'PUT in a key whose rows differ: the audit log ends on the stored rows' \
+    '1 2024-01-05 CHECK Once -, 1 2024-02-06 CASH Monthly 5, 2 2024-03-07 - Quarterly 50' "$(audit_after k-differ)"
+put "$(chg k-differ 2 3 260)"
+accepted 'PUT of that pledge to another fund' 200 k-differ
+rows_are 'PUT to another fund: the new row has the date, method and schedule of the pledge it replaces' "plg_GroupKey = 'k-differ'" \
+    "$ONCE"$'\n'"$MONTHLY"$'\n'"$(quarterly 3 260.00)"
+reference_kept 'PUT to another fund'
+
+write_rows || { echo "FAIL: cannot seed the write scenarios"; exit 1; }
+del "$(rm_body k-differ 2)"
+accepted 'delete one fund of a key whose rows differ' 200 k-differ
+rows_are 'delete one fund: the rows left keep their own date, method and schedule' "plg_GroupKey = 'k-differ'" \
+    "$ONCE"$'\n'"$MONTHLY"
+write_rows || { echo "FAIL: cannot seed the write scenarios"; exit 1; }
+del "$(rm_body k-differ 1)"
+accepted 'delete the fund of the first row' 200 k-differ
+rows_are 'delete the fund of the first row: the other keeps its own fields' "plg_GroupKey = 'k-differ'" "$(quarterly 2 200.00)"
+reference_kept 'delete the fund of the first row'
+
+write_rows || { echo "FAIL: cannot seed the write scenarios"; exit 1; }
+put "$(chg k-differ 1 1 170)"
+accepted 'PUT of two rows that differ' 200 k-differ
+rows_are 'PUT of two rows that differ: one row, with the schedule of the first; the other fund unchanged' "plg_GroupKey = 'k-differ'" \
+    'k-differ|1|7|2|28|2024-01-05|170.00|0.00||CHECK|Once|-|-|-|11|-|Pledge'$'\n'"$(quarterly 2 200.00)"
+reference_kept 'PUT of two rows that differ'
+
+write_rows || { echo "FAIL: cannot seed the write scenarios"; exit 1; }
+BEFORE_COUNT="$(audit_count "$SECRET_KEY")"
+put "$(chg "$SECRET_KEY" 1 1 20)"
+same 'PUT in a key whose rows share these fields: one audit entry' "$((BEFORE_COUNT + 1))" "$(audit_count "$SECRET_KEY")"
 
 # --- Deletion ---
 write_rows || { echo "FAIL: cannot seed the write scenarios"; exit 1; }
