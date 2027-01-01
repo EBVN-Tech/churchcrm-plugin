@@ -105,10 +105,14 @@ wedding() {
     if [ "$2" != "NULL" ]; then value="'$2'"; fi
     sql <<<"UPDATE family_fam SET fam_WeddingDate = $value WHERE fam_ID = $1;" || { echo "FAIL: cannot set the wedding date"; exit 1; }
 }
-# other_columns <family id>: every stored column but the wedding date and the last edit.
+# other_columns <family id>: every stored column but the wedding date, the last edit and the
+# GUID, which ChurchCRM fills on an update. Read from the schema: it differs between versions.
 other_columns() {
-    sql <<<"SELECT fam_Name, fam_Address1, fam_Address2, fam_City, fam_State, fam_Zip, fam_Country, fam_HomePhone,
-        fam_Envelope, fam_DateEntered, fam_EnteredBy, fam_DateDeactivated FROM family_fam WHERE fam_ID = $1;" \
+    local columns
+    columns="$(sql <<<"SELECT column_name FROM information_schema.columns WHERE table_schema = DATABASE()
+        AND table_name = 'family_fam' AND column_name NOT IN ('fam_WeddingDate', 'fam_DateLastEdited',
+        'fam_EditedBy', 'fam_Guid') ORDER BY ordinal_position;" | grep -E '^(fam|import)_' | paste -sd, -)"
+    sql <<<"SELECT $columns FROM family_fam WHERE fam_ID = $1;" \
         || { echo "FAIL: cannot read the family" >&2; exit 1; }
 }
 stored_wedding() {
