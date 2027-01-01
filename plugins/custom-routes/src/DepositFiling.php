@@ -19,9 +19,9 @@ use Propel\Runtime\Connection\ConnectionInterface;
  * Every write method runs inside the caller's transaction, under the named lock
  * lockName(), with DepositLinks::ensureTable() done before the transaction. To file
  * a payment, rows are locked in this order: the acting person, the payment, then the
- * deposit. For a new payment, lockDonor() comes before open(), as PledgeWriter locks
- * the donor before a deposit. Without a donor, PledgeWriter locks the family after
- * open() has locked the deposit: a deadlock there is run again.
+ * deposit. For a new payment, lockParties() comes before open(): the family, then the
+ * donor and the acting person, then the deposit. PledgeWriter takes the family before
+ * the person: taking one of them after the other would deadlock with it.
  *
  * ChurchCRM 7.9.0 does not lock a deposit when it writes a payment to it, so the
  * share lock taken here is what keeps it open until the commit.
@@ -154,10 +154,14 @@ final class DepositFiling
         return array_values($rows->getArrayCopy());
     }
 
-    /** Locks the donor of a new payment, and the acting person, as PledgeWriter does. */
-    public function lockDonor(int $personId): void
+    /**
+     * Locks who a new payment is credited to, in PledgeWriter's order: the family,
+     * then the donor and the acting person together.
+     */
+    public function lockParties(?int $personId, ?int $familyId): void
     {
-        PersonDeletionService::lockPeople([$personId, $this->actorPersonId], $this->con);
+        PersonDeletionService::lockFamily((int) $familyId, $this->con);
+        PersonDeletionService::lockPeople([(int) $personId, $this->actorPersonId], $this->con);
     }
 
     /**

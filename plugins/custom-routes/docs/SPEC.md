@@ -408,7 +408,8 @@ Send `fundId` and `amount` (one fund) **or** `lines` (several funds), never both
     `fields["deposit.comment"]`, or `fields.deposit` when it is not an object with these keys only
     (`null` included).
   - The link is kept in the plugin's table `custom_routes_deposit_link` (`external_id`,
-    `deposit_id`, `created_at`), created on the first `POST /payments` with a `deposit`. A deposit
+    `deposit_id`, `created_at`), created on first use: by the first `POST /payments` with a
+    `deposit`, `GET /deposits` or `POST /deposits/payments`. A deposit
     deleted in ChurchCRM (which deletes its payments) is replaced by a new one at the next send
     with the same `externalId`. If the table is dropped, the links are lost and the next send
     creates another deposit.
@@ -437,8 +438,9 @@ Send `fundId` and `amount` (one fund) **or** `lines` (several funds), never both
   request. No other error is retried. With a `deposit`, a further lock (name
   `sha1('deposit|' + lowercase(externalId))`) is taken after these, so two simultaneous sends with
   the same new deposit create one deposit; not obtained within 10 seconds: `503`. The deposit is
-  read with a share lock, so it cannot be closed before the payment is committed. With `personId`
-  and `deposit`, the person is locked before the deposit, as ChurchCRM does.
+  read with a share lock, so it cannot be closed before the payment is committed. A new payment
+  with a `deposit` locks its family, then its donor and the account of the key, before the deposit:
+  family before person, as ChurchCRM does.
 - **ChurchCRM version.** The rows are written by ChurchCRM's `PledgeWriter` (audit log, history,
   hooks), as its own payment editor does; the plugin needs ChurchCRM 7.9.0 (`minimumCRMVersion`),
   where `FinancialService::insertPledgeorPayment()` no longer exists. Any error from ChurchCRM while
@@ -928,7 +930,7 @@ Body: `{ "success": false, "error": "…", "fields": { "email": "invalid format"
 | `422` | Validation, unknown field, no field sent |
 | `500` | Internal error (`"Internal error"`, details in the ChurchCRM log) |
 | `501` | Envelope routes on a ChurchCRM before 7.9.2 |
-| `503` | Plugin not configured (external ID field missing or duplicated); excluded group not found or duplicated, on a route that depends on it (`GET /excluded-persons` included); `POST /payments` and the `/pledges` writes: lock not obtained within 10 seconds |
+| `503` | Plugin not configured (external ID field missing or duplicated); excluded group not found or duplicated, on a route that depends on it (`GET /excluded-persons` included); `POST /payments`, `POST /deposits/payments` and the `/pledges` writes: lock not obtained within 10 seconds |
 
 An unknown JSON field gives `422`: a typo must not go through
 silently.
@@ -977,8 +979,8 @@ with its SHA-256. Uninstalling erases the plugin settings.
 created on the first `GET /payments` or `POST /payments` after the upgrade. The MySQL account of
 ChurchCRM needs the `CREATE` privilege for that (it has it by default). Uninstalling the plugin
 does not drop the table: the links outlive an uninstall and a reinstall. The same goes for the
-deposit links, in `custom_routes_deposit_link`, created on the first `POST /payments` with a
-`deposit`.
+deposit links, in `custom_routes_deposit_link`, created by the first `POST /payments` with a
+`deposit`, `GET /deposits` or `POST /deposits/payments`.
 
 Since 0.8.0, the plugin is called Custom Routes: id `custom-routes`, routes
 under `/plugins/custom-routes`. The old id `people-sync` is a different

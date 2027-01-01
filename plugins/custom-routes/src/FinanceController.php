@@ -286,10 +286,11 @@ class FinanceController
         }
         $this->refuseRecordedCheck($payment, $con);
         $this->requireCheckNumberRule($payload);
-        if ($wanted !== null && $payment['personId'] !== null) {
-            $filing->lockDonor($payment['personId']);
+        $depositId = null;
+        if ($wanted !== null) {
+            $filing->lockParties($payment['personId'], $payment['familyId']);
+            $depositId = $filing->open($wanted);
         }
-        $depositId = $wanted === null ? null : $filing->open($wanted);
         $payload->DepositID = $depositId;
         $writer = PledgeWriter::forCurrentUser();
         $key = $writer->create(PledgeGroupInput::fromPayload($payload));
