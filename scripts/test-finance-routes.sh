@@ -7,8 +7,8 @@
 #
 # Run it ONLY against a disposable ChurchCRM 7.9.0 or later test instance
 # (for example a local Docker one) with the custom-routes plugin enabled. It writes to the
-# database: "seed" adds records, a run replaces every payment (and drops the plugin's
-# payment link table, created again on first use), then creates some.
+# database: "seed" adds records, a run replaces every payment and deposit (and drops the
+# plugin's two link tables, created again on first use), then creates some.
 #
 # The hook scenarios need the test-only probe plugin of tests/hook-probe/ (never
 # released, not under plugins/): copy that folder to plugins/community/hook-probe
@@ -109,7 +109,9 @@ BAD_FROM='not-a-date-xyz'
 seed_payments() {
     sql <<SQL
 DELETE FROM pledge_plg;
+DELETE FROM deposit_dep;
 DROP TABLE IF EXISTS custom_routes_payment_link;
+DROP TABLE IF EXISTS custom_routes_deposit_link;
 DELETE FROM donationfund_fun WHERE fun_ID > 3;
 INSERT INTO pledge_plg (plg_plgID, plg_FamID, plg_FYID, plg_date, plg_amount, plg_method, plg_comment, plg_PledgeOrPayment, plg_fundID, plg_NonDeductible, plg_GroupKey) VALUES
  (10, 1,    36, '2026-12-03', $SECRET_AMOUNT_A, 'CASH',      '$SECRET_COMMENT', 'Payment', 1, 0, 'k1'),
@@ -168,8 +170,8 @@ done
 # --- Payments ---
 get "$FIN_KEY" '/payments?from=2026-12-01'
 ok 'payments: one element per group key, sorted by date then id' '[.items[].key] == ["k2", "k1", "k5"]'
-ok 'payments: element shape (key, id, date, familyId, personId, method, checkNumber, total, lines, externalId)' \
-    '.items[0] == {key: "k2", id: 12, date: "2026-12-01", familyId: null, personId: null, method: "CHECK", checkNumber: null, total: 25, lines: [{id: 12, fundId: 1, amount: 25, comment: ""}], externalId: null}'
+ok 'payments: element shape (key, id, date, familyId, personId, method, checkNumber, total, lines, externalId, depositId)' \
+    '.items[0] == {key: "k2", id: 12, date: "2026-12-01", familyId: null, personId: null, method: "CHECK", checkNumber: null, total: 25, lines: [{id: 12, fundId: 1, amount: 25, comment: ""}], externalId: null, depositId: null}'
 ok 'payments: key, id and fundId are present in every element and line' \
     'all(.items[]; has("key") and has("id") and (.lines | all(has("fundId") and has("id"))))'
 ok 'payments: a payment split over two funds is one element with two lines, total is their sum' \
@@ -270,7 +272,7 @@ post "$FIN_KEY" /payments "$(payload kl67-a1)"
 status_is 'POST /payments: 201 on creation' 201
 KEY_A1="$(printf '%s' "$BODY" | jq -r '.key')"
 ok 'POST /payments: success, created true and a ChurchCRM key (method|n|family|fund|date), not ext|<externalId>' \
-    'keys == ["created", "key", "success"] and .success == true and .created == true and (.key | test("^draft\\|[0-9]+\\|1\\|1\\|2026-12-03$"))'
+    'keys == ["created", "depositId", "key", "success"] and .depositId == null and .success == true and .created == true and (.key | test("^draft\\|[0-9]+\\|1\\|1\\|2026-12-03$"))'
 expect_eq 'POST /payments: the key is the plg_GroupKey written in the database' "$(last_row_key)" "$KEY_A1"
 expect_eq 'POST /payments: one row in the database' "$(rows_of kl67-a1)" 1
 expect_eq 'POST /payments: the link table holds the externalId and that key' "$(link_key kl67-a1)" "$KEY_A1"
@@ -287,7 +289,7 @@ ok 'GET /payments: a payment inserted outside the plugin has externalId null' \
 BEFORE_ROWS="$(all_rows)"
 post "$FIN_KEY" /payments "$(payload kl67-a1)"
 status_is 'POST /payments: the same request again answers 200' 200
-ok 'POST /payments: same key, created false' '. == {success: true, key: "'"$KEY_A1"'", created: false}'
+ok 'POST /payments: same key, created false' '. == {success: true, key: "'"$KEY_A1"'", created: false, depositId: null}'
 expect_eq 'POST /payments: still one row and one group after the replay' "$(all_rows)-$(rows_of kl67-a1)" "$BEFORE_ROWS-1"
 expect_eq 'POST /payments: still one link row after the replay' "$(links_of kl67-a1)" 1
 
@@ -481,7 +483,7 @@ post "$FIN_KEY" /payments "$(payload_lines kl152-a1)"
 status_is 'POST /payments lines: 201 on creation' 201
 KEY_L1="$(printf '%s' "$BODY" | jq -r '.key')"
 ok 'POST /payments lines: success, one ChurchCRM key, created true' \
-    'keys == ["created", "key", "success"] and .success == true and .created == true and (.key | test("^draft\\|[0-9]+\\|1\\|1\\|2026-12-03$"))'
+    'keys == ["created", "depositId", "key", "success"] and .depositId == null and .success == true and .created == true and (.key | test("^draft\\|[0-9]+\\|1\\|1\\|2026-12-03$"))'
 expect_eq 'POST /payments lines: one row per line' "$(rows_of kl152-a1)" 2
 expect_eq 'POST /payments lines: the two rows share one plg_GroupKey, the returned key' \
     "$(sqlval "SELECT COUNT(DISTINCT plg_GroupKey) FROM pledge_plg WHERE plg_amount IN ($LINE_A, $LINE_B) AND plg_comment = '$PAY_COMMENT'")-$(link_key kl152-a1)" "1-$KEY_L1"
@@ -504,10 +506,10 @@ ok 'POST /payments lines: the lines are stored and returned in fund order' \
 # The same request again, in any order: the same payment, nothing new.
 post "$FIN_KEY" /payments "$(payload_lines kl152-a1)"
 status_is 'POST /payments lines: the same request again answers 200' 200
-ok 'POST /payments lines: same key, created false' '. == {success: true, key: "'"$KEY_L1"'", created: false}'
+ok 'POST /payments lines: same key, created false' '. == {success: true, key: "'"$KEY_L1"'", created: false, depositId: null}'
 post "$FIN_KEY" /payments "$(payload_lines kl152-a1 '| .lines |= reverse')"
 status_is 'POST /payments lines: the same lines in another order answer 200' 200
-ok 'POST /payments lines: the same lines in another order: same key, created false' '. == {success: true, key: "'"$KEY_L1"'", created: false}'
+ok 'POST /payments lines: the same lines in another order: same key, created false' '. == {success: true, key: "'"$KEY_L1"'", created: false, depositId: null}'
 expect_eq 'POST /payments lines: still two rows and one link after the replays' "$(rows_of kl152-a1)-$(links_of kl152-a1)" '2-1'
 expect_eq 'hooks: the replays fired no hook' "$(probe_count donation.received "$KEY_L1")-$(probe_count gift.recorded "$KEY_L1")" '2-1'
 
@@ -673,7 +675,7 @@ PROBE_BEFORE="$(probe_total)"
 for number in 0001234 1234; do
     post "$FIN_KEY" /payments "$(check_payload kl215-zero "$number")"
     status_is "check number: the same request replayed with $number: 200" 200
-    ok "check number: replay with $number: same key, created false" '. == {success: true, key: "'"$KEY_ZERO"'", created: false}'
+    ok "check number: replay with $number: same key, created false" '. == {success: true, key: "'"$KEY_ZERO"'", created: false, depositId: null}'
 done
 expect_eq 'check number: the replays wrote no row and no link' "$(all_rows)-$(all_links)" "$BEFORE_ROWS-$BEFORE_LINKS"
 expect_eq 'check number: the replays fired no hook' "$(probe_total)" "$PROBE_BEFORE"
@@ -857,7 +859,7 @@ BEFORE_ROWS="$(all_rows)"
 BEFORE_LINKS="$(all_links)"
 post "$FIN_KEY" /payments "$(person_payload kl293-alone 5)"
 status_is 'person replay: the same request again: 200' 200
-ok 'person replay: same key, created false' '. == {success: true, key: "'"$KEY_P"'", created: false}'
+ok 'person replay: same key, created false' '. == {success: true, key: "'"$KEY_P"'", created: false, depositId: null}'
 post "$FIN_KEY" /payments "$(person_payload kl293-alone 5 '| .familyId = 1')"
 status_is "person replay: the same request with the person's family added: 200" 200
 for change in '8' '8 | .familyId = 1'; do
@@ -873,7 +875,7 @@ status_is 'person replay: a payment without a person replayed with one: 409' 409
 move_to 5 2
 post "$FIN_KEY" /payments "$(person_payload kl293-alone 5)"
 status_is 'person replay: after the person changed family: 200' 200
-ok 'person replay: after the family change: same key, created false' '. == {success: true, key: "'"$KEY_P"'", created: false}'
+ok 'person replay: after the family change: same key, created false' '. == {success: true, key: "'"$KEY_P"'", created: false, depositId: null}'
 post "$FIN_KEY" /payments "$(person_payload kl293-alone 5 '| .familyId = 2')"
 status_is 'person replay: a familyId that is sent is compared with the stored one: 409' 409
 move_to 5 1
@@ -1106,6 +1108,227 @@ status_is 'joined family: the next request: 422' 422
 ok 'joined family: the next request: already recorded for this family' ". == $DUP_BODY"
 move_to 9 DEFAULT
 
+# --- POST /payments with deposit, and depositId (KL-441) ---
+DEP_COMMENT='zz-secret-deposit-441'
+DEP_DATE='2026-12-31'
+# with_deposit <deposit externalId> [jq filter applied to the deposit]: a filter for payload().
+with_deposit() { printf '| .deposit = ({externalId: "%s", date: "%s", comment: "%s"} %s)' "$1" "$DEP_DATE" "$DEP_COMMENT" "${2:-}"; }
+deposit_table_exists() { sqlval "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'custom_routes_deposit_link'"; }
+all_deposits() { sqlval "SELECT COUNT(*) FROM deposit_dep"; }
+# deposit_id <deposit externalId>: the ChurchCRM deposit linked to it (nothing without a link).
+deposit_id() { sql <<<"SELECT deposit_id FROM custom_routes_deposit_link WHERE external_id = '$1'" | sed -n 2p; }
+deposit_record() { sqlval "SELECT CONCAT_WS('/', dep_Type, dep_Date, dep_Comment, dep_Closed) FROM deposit_dep WHERE dep_ID = ${1:-0}"; }
+# deposits_of <payment externalId>: plg_depID of every row of the payment.
+deposits_of() { sqlval "SELECT GROUP_CONCAT(IFNULL(plg_depID, 'null') ORDER BY plg_plgID) FROM pledge_plg WHERE plg_GroupKey = BINARY '$(link_key "$1")'"; }
+# content_of <payment externalId>: everything a filing must leave alone.
+content_of() { sqlval "SELECT GROUP_CONCAT(CONCAT_WS('/', plg_plgID, plg_FamID, plg_date, plg_amount, plg_fundID, plg_method, plg_comment) ORDER BY plg_plgID) FROM pledge_plg WHERE plg_GroupKey = BINARY '$(link_key "$1")'"; }
+updates_of() { sqlval "SELECT COUNT(*) FROM finance_audit_faud WHERE faud_Action = 'payment.update' AND faud_EntityId = BINARY '$(link_key "$1")'"; }
+all_updates() { sqlval "SELECT COUNT(*) FROM finance_audit_faud WHERE faud_Action = 'payment.update'"; }
+# state: everything a refused request must not change.
+state() { echo "$(all_rows)-$(all_links)-$(all_deposits)-$(all_updates)-$(sqlval "SELECT IFNULL(GROUP_CONCAT(CONCAT(external_id, ':', deposit_id) ORDER BY external_id), '') FROM custom_routes_deposit_link")-$(sqlval "SELECT IFNULL(SUM(plg_depID), 0) FROM pledge_plg")"; }
+# read_deposit <payment externalId>: depositId of that payment in GET /payments, as JSON.
+read_deposit() { get "$FIN_KEY" '/payments?from=2025-01-01'; printf '%s' "$BODY" | jq -c '.items[] | select(.externalId == "'"$1"'") | .depositId'; }
+
+sql <<<"DELETE FROM pledge_plg; DELETE FROM deposit_dep; DROP TABLE IF EXISTS custom_routes_payment_link; DROP TABLE IF EXISTS custom_routes_deposit_link" \
+    || { echo "FAIL: cannot empty the payments and deposits"; exit 1; }
+
+# Without deposit: as before, and no deposit is made.
+post "$FIN_KEY" /payments "$(payload kl441-plain)"
+status_is 'deposit: a payment without deposit: 201' 201
+ok 'deposit: without deposit, depositId is null in the response' 'keys == ["created", "depositId", "key", "success"] and .depositId == null'
+expect_eq 'deposit: without deposit, plg_depID stays NULL and no deposit is created' "$(deposits_of kl441-plain)-$(all_deposits)" 'null-0'
+expect_eq 'deposit: without deposit, GET /payments returns depositId null' "$(read_deposit kl441-plain)" null
+
+# Without the Finance permission: nothing read or written, not even the link table.
+post "$NOFIN_KEY" /payments "$(payload kl441-nofin "$(with_deposit kl441-dep-nofin)")"
+status_is 'deposit: without the Finance permission: 403' 403
+post "$NOFIN_KEY" /payments "$(payload kl441-nofin "$(with_deposit kl441-dep-nofin '| .date = "zz"')")"
+status_is 'deposit: without the Finance permission, invalid deposit: 403' 403
+expect_eq 'deposit: the 403 requests created no payment, deposit or link table' "$(rows_of kl441-nofin)-$(all_deposits)-$(deposit_table_exists)" '0-0-0'
+
+# An invalid deposit: the field is named, the value is not echoed, nothing is written.
+BEFORE="$(all_rows)-$(all_links)-$(all_deposits)"
+case422dep() { # <description> <field> <received value that must not come back> <jq filter applied to the deposit>
+    post "$FIN_KEY" /payments "$(payload kl441-bad "$(with_deposit kl441-dep-bad "$4")")"
+    status_is "deposit: $1: 422" 422
+    ok "deposit: $1: names $2 and not the received value" \
+        '.success == false and (.fields | keys == ["'"$2"'"]) and ((tostring | contains("'"$3"'")) | not)'
+}
+case422dep 'externalId absent' deposit.externalId 'zz-absent-needle' '| del(.externalId)'
+case422dep 'externalId empty' deposit.externalId 'zz-absent-needle' '| .externalId = ""'
+case422dep 'externalId of 51 characters' deposit.externalId 'dddddddddddddddddddd' '| .externalId = ("d" * 51)'
+case422dep 'externalId with a forbidden character' deposit.externalId 'bad id!' '| .externalId = "bad id!"'
+case422dep 'externalId with a trailing newline' deposit.externalId 'kl441-nl' '| .externalId = "kl441-nl\n"'
+case422dep 'externalId that is not a text' deposit.externalId '8675309' '| .externalId = 8675309'
+case422dep 'date absent' deposit.date 'zz-absent-needle' '| del(.date)'
+case422dep 'date that does not exist' deposit.date '2026-02-30' '| .date = "2026-02-30"'
+case422dep 'comment of 201 characters' deposit.comment 'dddddddddddddddddddd' '| .comment = ("d" * 201)'
+case422dep 'comment with an emoji' deposit.comment 'gift' '| .comment = "gift \ud83c\udf81"'
+case422dep 'comment that is not a text' deposit.comment '4242' '| .comment = 4242'
+case422dep 'unknown key' deposit 'zz-bad-7' '| .type = "zz-bad-7"'
+for value in '"zz-bad-7"' null '[]' '["zz-bad-7"]' 7; do
+    post "$FIN_KEY" /payments "$(payload kl441-bad "| .deposit = $value")"
+    status_is "deposit: deposit = $value: 422" 422
+    ok "deposit: deposit = $value: names deposit and not the received value" \
+        '.success == false and (.fields | keys == ["deposit"]) and ((tostring | contains("zz-bad-7")) | not)'
+done
+expect_eq 'deposit: the invalid requests wrote nothing' "$(all_rows)-$(all_links)-$(all_deposits)" "$BEFORE"
+
+# A refused payment creates no deposit.
+post "$FIN_KEY" /payments "$(payload kl441-refused "| .fundId = 987 $(with_deposit kl441-dep-refused)")"
+status_is 'deposit: unknown fund: 422' 422
+post "$FIN_KEY" /payments "$(check_payload kl441-check-a 44100001)"
+status_is 'deposit: first payment of a check: 201' 201
+post "$FIN_KEY" /payments "$(check_payload kl441-refused 44100001 "$(with_deposit kl441-dep-refused)")"
+status_is 'deposit: a check already recorded: 422' 422
+post "$FIN_KEY" /payments "$(payload kl441-plain "| .amount = \"1.00\" $(with_deposit kl441-dep-refused)")"
+status_is 'deposit: same externalId with another content: 409' 409
+expect_eq 'deposit: the refused payments created no deposit and no deposit link' "$(all_deposits)-$(rows_of kl441-refused)-$(deposits_of kl441-plain)" '0-0-null'
+
+# An unknown deposit: one open Bank deposit, with the date and text sent, holds every row.
+PROBE_BEFORE="$(probe_total)"
+post "$FIN_KEY" /payments "$(payload_lines kl441-a "$(with_deposit kl441-dep-a)")"
+status_is 'deposit: a payment with an unknown deposit: 201' 201
+KEY_DA="$(printf '%s' "$BODY" | jq -r '.key')"
+DEP_A="$(deposit_id kl441-dep-a)"
+ok 'deposit: the response carries the ChurchCRM number of the deposit' '.created == true and .depositId == '"${DEP_A:-0}"
+expect_eq 'deposit: one deposit, Bank, with the date and text sent, open' "$(all_deposits)-$(deposit_record "$DEP_A")" "1-Bank/$DEP_DATE/$DEP_COMMENT/0"
+expect_eq 'deposit: every row of the payment is on it' "$(deposits_of kl441-a)" "$DEP_A,$DEP_A"
+expect_eq 'deposit: GET /payments returns its number' "$(read_deposit kl441-a)" "$DEP_A"
+expect_eq 'deposit: a creation fires the hooks once, as without deposit' \
+    "$(probe_count donation.received "$KEY_DA")-$(probe_count gift.recorded "$KEY_DA")" '2-1'
+
+# Another payment, same deposit externalId: one deposit, which the second date and text do not change.
+post "$FIN_KEY" /payments "$(payload kl441-b "$(with_deposit kl441-dep-a '| .date = "2025-01-02" | .comment = "other text"')")"
+status_is 'deposit: a second payment with the same deposit: 201' 201
+ok 'deposit: the second payment is on the same deposit' '.depositId == '"$DEP_A"
+expect_eq 'deposit: still one deposit, unchanged' "$(all_deposits)-$(deposit_record "$DEP_A")" "1-Bank/$DEP_DATE/$DEP_COMMENT/0"
+post "$FIN_KEY" /payments "$(payload kl441-case "$(with_deposit KL441-DEP-A)")"
+status_is 'deposit: the deposit externalId is compared without case: 201' 201
+ok 'deposit: another spelling is the same deposit' '.depositId == '"$DEP_A"
+
+# Check, cash and transfer in the same Bank deposit.
+post "$FIN_KEY" /payments "$(check_payload kl441-check 44100002 "$(with_deposit kl441-dep-a)")"
+status_is 'deposit: a check into the deposit: 201' 201
+post "$FIN_KEY" /payments "$(payload kl441-cash "| .method = \"CASH\" $(with_deposit kl441-dep-a)")"
+status_is 'deposit: cash into the deposit: 201' 201
+expect_eq 'deposit: check, cash and transfer are in one Bank deposit' \
+    "$(sqlval "SELECT GROUP_CONCAT(DISTINCT plg_method ORDER BY plg_method) FROM pledge_plg WHERE plg_depID = $DEP_A")-$(all_deposits)" 'BANKDRAFT,CASH,CHECK-1'
+
+# A replay without deposit does not move the payment and says where it is.
+post "$FIN_KEY" /payments "$(payload kl441-b)"
+status_is 'deposit: a filed payment replayed without deposit: 200' 200
+ok 'deposit: the replay without deposit returns the deposit it is on' '.created == false and .depositId == '"$DEP_A"
+
+# A replay with the deposit files a payment that had none, with its audit entry and no hook.
+sql <<<"UPDATE pledge_plg SET plg_DateLastEdited = '2020-01-01', plg_EditedBy = 0 WHERE plg_GroupKey = BINARY '$(link_key kl441-plain)'" \
+    || { echo "FAIL: cannot age the payment"; exit 1; }
+CONTENT="$(content_of kl441-plain)"
+ROWS="$(all_rows)"
+PROBE_BEFORE="$(probe_total)"
+post "$FIN_KEY" /payments "$(payload kl441-plain "$(with_deposit kl441-dep-a)")"
+status_is 'deposit: replay of a payment without deposit: 200' 200
+ok 'deposit: the replay files it and returns the deposit' '.created == false and .depositId == '"$DEP_A"
+expect_eq 'deposit: the replayed payment is on the deposit' "$(deposits_of kl441-plain)" "$DEP_A"
+expect_eq 'deposit: filing changes nothing else and adds no row' "$(content_of kl441-plain)-$(all_rows)" "$CONTENT-$ROWS"
+expect_eq 'deposit: filing sets who edited the payment and when' \
+    "$(sqlval "SELECT CONCAT(plg_EditedBy, '/', plg_DateLastEdited = CURDATE()) FROM pledge_plg WHERE plg_GroupKey = BINARY '$(link_key kl441-plain)'")" '2/1'
+expect_eq 'deposit: one payment.update audit entry' "$(updates_of kl441-plain)" 1
+expect_eq 'deposit: the audit entry has the rows before and after' \
+    "$(sqlval "SELECT CONCAT(faud_ActorPerId, '/', faud_Before LIKE '%\"depositId\":null%', '/', faud_After LIKE '%\"depositId\":$DEP_A,%') FROM finance_audit_faud WHERE faud_Action = 'payment.update' AND faud_EntityId = BINARY '$(link_key kl441-plain)'")" '2/1/1'
+expect_eq 'deposit: filing fires no hook' "$(probe_total)" "$PROBE_BEFORE"
+
+# Already on this deposit: nothing changes, even once it is closed.
+sql <<<"UPDATE deposit_dep SET dep_Closed = 1 WHERE dep_ID = $DEP_A" || { echo "FAIL: cannot close the deposit"; exit 1; }
+BEFORE="$(state)"
+post "$FIN_KEY" /payments "$(payload kl441-plain "$(with_deposit kl441-dep-a)")"
+status_is 'deposit: replay of a payment already on a closed deposit: 200' 200
+ok 'deposit: same key and deposit, nothing created' '.created == false and .depositId == '"$DEP_A"
+expect_eq 'deposit: the replay changed nothing' "$(state)" "$BEFORE"
+
+# Closed deposit and something to file: refused, nothing written.
+CLOSED_BODY='{success: false, error: "Deposit refused", fields: {deposit: "closed"}}'
+post "$FIN_KEY" /payments "$(payload kl441-late "$(with_deposit kl441-dep-a)")"
+status_is 'deposit: a new payment into a closed deposit: 409' 409
+ok 'deposit: closed: fields.deposit says closed' ". == $CLOSED_BODY"
+expect_eq 'deposit: closed: no payment, link or row' "$(state)-$(rows_of kl441-late)-$(links_of kl441-late)" "$BEFORE-0-0"
+post "$FIN_KEY" /payments "$(payload kl441-unfiled)"
+status_is 'deposit: a payment without deposit: 201' 201
+BEFORE="$(state)"
+post "$FIN_KEY" /payments "$(payload kl441-unfiled "$(with_deposit kl441-dep-a)")"
+status_is 'deposit: filing an existing payment into a closed deposit: 409' 409
+ok 'deposit: closed, on a replay: fields.deposit says closed' ". == $CLOSED_BODY"
+expect_eq 'deposit: closed, on a replay: nothing written' "$(state)-$(deposits_of kl441-unfiled)" "$BEFORE-null"
+sql <<<"UPDATE deposit_dep SET dep_Closed = 0 WHERE dep_ID = $DEP_A" || { echo "FAIL: cannot reopen the deposit"; exit 1; }
+
+# Already on another deposit: refused, and no deposit is created for the request.
+OTHER_BODY='{success: false, error: "Deposit refused", fields: {deposit: "already in another deposit"}}'
+post "$FIN_KEY" /payments "$(payload kl441-c "$(with_deposit kl441-dep-c)")"
+status_is 'deposit: a payment into a second deposit: 201' 201
+DEP_C="$(deposit_id kl441-dep-c)"
+BEFORE="$(state)"
+for other in kl441-dep-c kl441-dep-new; do
+    post "$FIN_KEY" /payments "$(payload kl441-plain "$(with_deposit "$other")")"
+    status_is "deposit: payment already on another deposit ($other): 409" 409
+    ok "deposit: another deposit ($other): the exact body" ". == $OTHER_BODY"
+done
+expect_eq 'deposit: the refusals wrote nothing' "$(state)-$(deposits_of kl441-plain)" "$BEFORE-$DEP_A"
+
+# A deposit deleted in ChurchCRM: its payments are gone with it, and the next send creates another.
+post "$FIN_KEY" /payments "$(payload kl441-d "$(with_deposit kl441-dep-d)")"
+status_is 'deposit: a payment into a deposit to be deleted: 201' 201
+DEP_D="$(deposit_id kl441-dep-d)"
+curl -sS -m 40 -o /dev/null -X DELETE -H "x-api-key: $FIN_KEY" "$CRM_URL/api/deposits/$DEP_D" || { echo "FAIL: curl error on DELETE /api/deposits/"; exit 1; }
+expect_eq 'deposit: deleted through ChurchCRM' "$(sqlval "SELECT COUNT(*) FROM deposit_dep WHERE dep_ID = $DEP_D")" 0
+post "$FIN_KEY" /payments "$(payload kl441-e "$(with_deposit kl441-dep-d)")"
+status_is 'deposit: the next send with the same deposit externalId: 201' 201
+DEP_D2="$(deposit_id kl441-dep-d)"
+ok 'deposit: another deposit is created' '.depositId == '"${DEP_D2:-0}"' and .depositId != '"$DEP_D"
+expect_eq 'deposit: the link now holds the new deposit, once' \
+    "$(sqlval "SELECT CONCAT(COUNT(*), '/', MAX(deposit_id)) FROM custom_routes_deposit_link WHERE external_id = 'kl441-dep-d'")" "1/$DEP_D2"
+
+# A payment left on a deposit that no longer exists (older data): depositId null, and it can be filed.
+sql <<<"SET FOREIGN_KEY_CHECKS = 0; UPDATE pledge_plg SET plg_depID = 999999 WHERE plg_GroupKey = BINARY '$(link_key kl441-e)'; SET FOREIGN_KEY_CHECKS = 1" \
+    || { echo "FAIL: cannot point the payment to a missing deposit"; exit 1; }
+expect_eq 'deposit: GET /payments returns null for a deposit that does not exist' "$(read_deposit kl441-e)" null
+post "$FIN_KEY" /payments "$(payload kl441-e)"
+ok 'deposit: a replay returns null for a deposit that does not exist' '.depositId == null'
+post "$FIN_KEY" /payments "$(payload kl441-e "$(with_deposit kl441-dep-d)")"
+status_is 'deposit: a payment on a missing deposit can be filed: 200' 200
+expect_eq 'deposit: it is on the linked deposit' "$(deposits_of kl441-e)" "$DEP_D2"
+
+# Two sends at once with the same new deposit: one deposit, two payments.
+for round in 1 2 3 4 5; do
+    DEPOSITS="$(all_deposits)"
+    for i in 1 2; do
+        (curl -sS -m 40 -o /dev/null -w '%{http_code}' -X POST -H "x-api-key: $FIN_KEY" -H 'Content-Type: application/json' \
+            --data "$(payload "kl441-race$round-$i" "$(with_deposit "kl441-dep-race$round")")" "$CRM_URL/plugins/custom-routes/payments" >"$PAYTMP/dep$round-$i") &
+    done
+    wait
+    DEP="$(deposit_id "kl441-dep-race$round")"
+    expect_eq "deposit: round $round, two simultaneous sends both create their payment" "$(cat "$PAYTMP/dep$round-1" <(echo) "$PAYTMP/dep$round-2" | tr '\n' ' ')" '201 201'
+    expect_eq "deposit: round $round, one deposit holds both payments" \
+        "$(($(all_deposits) - DEPOSITS))-$(deposits_of "kl441-race$round-1")-$(deposits_of "kl441-race$round-2")" "1-$DEP-$DEP"
+done
+# And two replays at once of one unfiled payment: filed once, one audit entry.
+for i in 1 2; do
+    (curl -sS -m 40 -o /dev/null -w '%{http_code}' -X POST -H "x-api-key: $FIN_KEY" -H 'Content-Type: application/json' \
+        --data "$(payload kl441-unfiled "$(with_deposit kl441-dep-twice)")" "$CRM_URL/plugins/custom-routes/payments" >"$PAYTMP/twice$i") &
+done
+wait
+expect_eq 'deposit: two simultaneous replays both answer 200' "$(cat "$PAYTMP/twice1" <(echo) "$PAYTMP/twice2" | tr '\n' ' ')" '200 200'
+expect_eq 'deposit: they file the payment once' "$(deposits_of kl441-unfiled)-$(updates_of kl441-unfiled)" "$(deposit_id kl441-dep-twice)-1"
+
+# The lock of a deposit: when it cannot be taken within 10 seconds, 503 and nothing is created.
+DEP_LOCK="$(sqlval "SELECT SHA1('deposit|kl441-dep-locked')")"
+(sql <<<"SELECT GET_LOCK('$DEP_LOCK', 0); SELECT SLEEP(15)" >/dev/null) &
+sleep 2
+BEFORE="$(state)"
+post "$FIN_KEY" /payments "$(payload kl441-locked "$(with_deposit KL441-Dep-Locked)")"
+status_is 'deposit: deposit lock not obtained within 10 seconds: 503' 503
+wait
+expect_eq 'deposit: nothing created while the deposit was locked' "$(state)" "$BEFORE"
+
 # Here-strings, not pipes: under pipefail, grep -q leaving early breaks the pipe and hides a match.
 OWN_LOG="$(eval "$CRM_LOG" 2>/dev/null | grep -vF 'HOOKPROBE ')"
 for number in 9100001 9200001 9300001; do
@@ -1130,7 +1353,7 @@ for number in 1234567 7654321 5550001 4440001 9999999999999999 8880001 6660001 3
 done
 PASSED=$((PASSED + 1))
 echo 'ok   no check number in the log'
-for secret in "$SECRET_COMMENT" "$SECRET_AMOUNT_A" "$SECRET_AMOUNT_B" "$PAY_COMMENT" "$PAY_AMOUNT" "$LINE_A" "$LINE_B" "$CHECK_MESSAGE" 'cccccccccc' \
+for secret in "$DEP_COMMENT" "$SECRET_COMMENT" "$SECRET_AMOUNT_A" "$SECRET_AMOUNT_B" "$PAY_COMMENT" "$PAY_AMOUNT" "$LINE_A" "$LINE_B" "$CHECK_MESSAGE" 'cccccccccc' \
     'zz-person-needle' 'zz-missing-group' 'alpha bot' 'Tech Account'; do
     if grep -qF -- "$secret" <<<"$LOG"; then
         STATUS='-'; BODY="the log contains a value: $secret"; fail 'no amount or comment in the log'
