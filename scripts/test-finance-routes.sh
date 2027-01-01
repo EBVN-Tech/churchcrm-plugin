@@ -1213,7 +1213,7 @@ status_is 'deposit: a check into the deposit: 201' 201
 post "$FIN_KEY" /payments "$(payload kl441-cash "| .method = \"CASH\" $(with_deposit kl441-dep-a)")"
 status_is 'deposit: cash into the deposit: 201' 201
 expect_eq 'deposit: check, cash and transfer are in one Bank deposit' \
-    "$(sqlval "SELECT GROUP_CONCAT(DISTINCT plg_method ORDER BY plg_method) FROM pledge_plg WHERE plg_depID = $DEP_A")-$(all_deposits)" 'BANKDRAFT,CASH,CHECK-1'
+    "$(sqlval "SELECT GROUP_CONCAT(DISTINCT plg_method ORDER BY CAST(plg_method AS CHAR)) FROM pledge_plg WHERE plg_depID = $DEP_A")-$(all_deposits)" 'BANKDRAFT,CASH,CHECK-1'
 
 # A replay without deposit does not move the payment and says where it is.
 post "$FIN_KEY" /payments "$(payload kl441-b)"
@@ -1259,6 +1259,17 @@ post "$FIN_KEY" /payments "$(payload kl441-unfiled "$(with_deposit kl441-dep-a)"
 status_is 'deposit: filing an existing payment into a closed deposit: 409' 409
 ok 'deposit: closed, on a replay: fields.deposit says closed' ". == $CLOSED_BODY"
 expect_eq 'deposit: closed, on a replay: nothing written' "$(state)-$(deposits_of kl441-unfiled)" "$BEFORE-null"
+sql <<<"UPDATE deposit_dep SET dep_Closed = 0 WHERE dep_ID = $DEP_A" || { echo "FAIL: cannot reopen the deposit"; exit 1; }
+
+# A deposit being closed while the payment is sent: the send waits for the close, then is refused.
+sql <<<"UPDATE deposit_dep SET dep_Closed = 0 WHERE dep_ID = $DEP_A" || { echo "FAIL: cannot reopen the deposit"; exit 1; }
+BEFORE="$(state)"
+(sql <<<"START TRANSACTION; UPDATE deposit_dep SET dep_Closed = 1 WHERE dep_ID = $DEP_A; SELECT SLEEP(4); COMMIT" >/dev/null) &
+sleep 1
+post "$FIN_KEY" /payments "$(payload kl441-closing "$(with_deposit kl441-dep-a)")"
+status_is 'deposit: a deposit closed while the payment is sent: 409' 409
+wait
+expect_eq 'deposit: closed meanwhile: nothing written' "$(state)" "$BEFORE"
 sql <<<"UPDATE deposit_dep SET dep_Closed = 0 WHERE dep_ID = $DEP_A" || { echo "FAIL: cannot reopen the deposit"; exit 1; }
 
 # Already on another deposit: refused, and no deposit is created for the request.
