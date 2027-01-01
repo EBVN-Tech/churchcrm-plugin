@@ -1185,6 +1185,15 @@ post "$FIN_KEY" /payments "$(payload kl441-plain "| .amount = \"1.00\" $(with_de
 status_is 'deposit: same externalId with another content: 409' 409
 expect_eq 'deposit: the refused payments created no deposit and no deposit link' "$(all_deposits)-$(rows_of kl441-refused)-$(deposits_of kl441-plain)" '0-0-null'
 
+# A failure after the deposit is created: the deposit and its link are rolled back with the payment.
+sql <<<"CREATE TRIGGER kl441_fail BEFORE INSERT ON pledge_plg FOR EACH ROW SIGNAL SQLSTATE '45000'" \
+    || { echo "FAIL: cannot create the failing trigger"; exit 1; }
+BEFORE="$(state)"
+post "$FIN_KEY" /payments "$(payload kl441-rollback "$(with_deposit kl441-dep-rollback)")"
+sql <<<"DROP TRIGGER kl441_fail" || { echo "FAIL: cannot drop the failing trigger"; exit 1; }
+status_is 'deposit: the payment rows cannot be written: 500' 500
+expect_eq 'deposit: a failed payment leaves no deposit, link or row' "$(state)" "$BEFORE"
+
 # An unknown deposit: one open Bank deposit, with the date and text sent, holds every row.
 PROBE_BEFORE="$(probe_total)"
 post "$FIN_KEY" /payments "$(payload_lines kl441-a "$(with_deposit kl441-dep-a)")"
