@@ -16,7 +16,8 @@ the `person.created`, `person.updated`, `family.created`,
 Payments are written by ChurchCRM's own `FinancialService` (see `POST /payments`),
 never by SQL into `pledge_plg`. A person's envelope number is written by ChurchCRM's own
 `EnvelopeService` (see `PUT /person/{id}/envelope`). Pledges are written by ChurchCRM's
-`PledgeWriter` (see `POST /pledges`).
+`PledgeWriter` (see `POST /pledges`). A deposit is written through its Propel model (see
+`POST /payments`).
 
 The calling application decides itself between creation and update:
 it keeps the ChurchCRM ID returned on creation. No known
@@ -218,7 +219,7 @@ without the received value.
 ```json
 { "success": true, "count": 1, "items": [ {
   "key": "cash|0|3|1|2026-12-03", "id": 10, "date": "2026-12-03", "familyId": 3,
-  "personId": 12, "method": "CASH", "checkNumber": null, "total": 100,
+  "personId": 12, "method": "CASH", "checkNumber": null, "total": 100, "depositId": 7,
   "lines": [
     { "id": 10, "fundId": 1, "amount": 61.37, "comment": "" },
     { "id": 11, "fundId": 2, "amount": 38.63, "comment": "" }
@@ -240,6 +241,9 @@ without the received value.
 - `externalId` is the identifier the calling application gave to `POST /payments` for this
   payment (text, as it was first sent), or `null` for a payment created any other way (ChurchCRM's
   screens or API, SQL): only payments created by the route have a link (see `POST /payments`).
+- Since 0.16.0, `depositId` is the ChurchCRM deposit the payment is on (`plg_depID`), an integer,
+  or `null` when it is on none or when that deposit no longer exists, for any payment, created by
+  the route or not. It is that of the first row whose deposit exists.
 - **`key` is the only stable identity.** ChurchCRM may rewrite the rows of a group when the
   payment is edited (`id` and line `id` values can change), so `id` and the line `id` values must
   not be stored as identifiers. A caller that needs to find a payment again uses `key`, or
@@ -263,6 +267,7 @@ Finance permission (`403` otherwise, checked before the body is read). Body (JSO
 | `amount` | one fund form | decimal **text** from `"0.01"` to `"999999.99"`, 2 decimals at most (a JSON number is refused: no rounding surprise) |
 | `lines` | several funds form | list of 2 to 10 objects `{ "fundId": integer, "amount": "text" }`, each with the rules of `fundId` and `amount` above, nothing else in an object, each fund at most once, the sum of the amounts at most `"999999.99"` |
 | `comment` | no | text of 200 characters at most, default empty; no 4-byte character (emoji): ChurchCRM's column is 3-byte `utf8` |
+| `deposit` | no | object: the deposit to put the payment in, see "Deposit" |
 
 Send `fundId` and `amount` (one fund) **or** `lines` (several funds), never both and never neither.
 
@@ -322,9 +327,11 @@ Send `fundId` and `amount` (one fund) **or** `lines` (several funds), never both
   spelling is a `409` (the stored `externalId` is not the one sent), never a `200` that returns a
   payment under an identifier it was not created with. The lock name is built from the lowercased
   `externalId`. A calling application should keep one spelling per `externalId`.
-- Created: `201` and `{ "success": true, "key": "<ChurchCRM key>", "created": true }`.
+- Created: `201` and `{ "success": true, "key": "<ChurchCRM key>", "created": true, "depositId": null }`
+  (`depositId`, since 0.16.0: the deposit the payment is on, as in `GET /payments`).
 - The same request again: `200`, the same `key`, `created: false`, nothing new is written (no row,
-  no link, no hook).
+  no link, no hook), except the filing of a payment that was on no deposit (see "Deposit").
+  `deposit` is not part of the content compared.
 - The same request again with the lines in another order is the same request: `200`, `created: false`.
 - The same `externalId` with another person (with and without `personId` included), date, family,
   method, check number (or none), comment, fund, amount or number of lines: `409`, nothing changed.
@@ -364,7 +371,44 @@ Send `fundId` and `amount` (one fund) **or** `lines` (several funds), never both
     `{ "success": false, "error": "Invalid data", "fields": { "checkNumber": "check number required by this ChurchCRM for a CHECK payment" } }`;
     nothing is written. With the setting off, the payment is created.
 
-  No deposit is attached (`plg_depID` is `NULL`).
+- **Deposit** (since 0.16.0). Without `deposit`, no deposit is created or changed, and a new
+  payment has none (`plg_depID` is `NULL`). With it:
+
+  ```json
+  { "externalId": "stmt-2026-12-0044", "date": "2026-12-03", "familyId": 3,
+    "method": "CHECK", "checkNumber": "1234", "fundId": 1, "amount": "100.00",
+    "deposit": { "externalId": "stmt-2026-12", "date": "2026-12-31", "comment": "December statement" } }
+  ```
+
+  | Field of `deposit` | Required | Rule |
+  |---|---|---|
+  | `externalId` | yes | the identifier the calling application chose for the deposit: same rule as the payment's `externalId`, compared without case |
+  | `date` | yes | real `YYYY-MM-DD` date |
+  | `comment` | no | same rule as the payment's `comment` |
+
+  - The deposit of this `externalId` is found, or created: type `Bank`, open, with this `date` and
+    `comment`. They are used at creation only and never change an existing deposit. Every method
+    (`CHECK`, `CASH`, `BANKDRAFT`) goes in the same `Bank` deposit.
+  - A new payment is created in it, in one transaction: both are written, or neither. A refused
+    payment creates no deposit.
+  - A replay of a payment that is on no deposit files it: only the deposit of its rows, the last
+    edit date and the editor change, with a `payment.update` entry in ChurchCRM's finance audit log
+    and no hook. A replay of a payment already on this deposit changes nothing, even when the
+    deposit is closed.
+  - `409` `{ "success": false, "error": "Deposit refused", "fields": { "deposit": "closed" } }`
+    when the deposit is closed and the payment has to be put in it, and
+    `"already in another deposit"` when the payment is on another deposit. Nothing is written. A
+    calling application can rely on both texts.
+  - `422` for an invalid `deposit`: `fields["deposit.externalId"]`, `fields["deposit.date"]`,
+    `fields["deposit.comment"]`, or `fields.deposit` when it is not an object with these keys only
+    (`null` included).
+  - The link is kept in the plugin's table `custom_routes_deposit_link` (`external_id`,
+    `deposit_id`, `created_at`), created on the first `POST /payments` with a `deposit`. A deposit
+    deleted in ChurchCRM (which deletes its payments) is replaced by a new one at the next send
+    with the same `externalId`. If the table is dropped, the links are lost and the next send
+    creates another deposit.
+  - The plugin never closes, reopens or deletes a deposit. `GET /ping` does not announce this
+    yet: check the plugin `version`.
 - **Hooks.** A creation fires ChurchCRM's `donation.received` hook once per row and
   `gift.recorded` once for the payment (with the returned `key`), after the commit, as ChurchCRM's
   own payment editor does. A replay (`200`) and a refusal (`409`, `422`) fire none. A hook
@@ -383,7 +427,10 @@ Send `fundId` and `amount` (one fund) **or** `lines` (several funds), never both
   deadlock, or a record changed since it was read): the whole transaction then runs again, under the
   same locks, 5 attempts at most with a short random wait. Only the committed attempt fires hooks.
   A conflict at the fifth attempt is a `500` `"Internal error"`, nothing written: retry the same
-  request. No other error is retried.
+  request. No other error is retried. With a `deposit`, a further lock (name
+  `sha1('deposit|' + lowercase(externalId))`) is taken after these, so two simultaneous sends with
+  the same new deposit create one deposit; not obtained within 10 seconds: `503`. The deposit is
+  read with a share lock, so it cannot be closed before the payment is committed.
 - **ChurchCRM version.** The rows are written by ChurchCRM's `PledgeWriter` (audit log, history,
   hooks), as its own payment editor does; the plugin needs ChurchCRM 7.9.0 (`minimumCRMVersion`),
   where `FinancialService::insertPledgeorPayment()` no longer exists. Any error from ChurchCRM while
@@ -797,7 +844,7 @@ Body: `{ "success": false, "error": "…", "fields": { "email": "invalid format"
 | `302` | Missing key: ChurchCRM redirects to its login page. The client does not follow redirects and treats this case as an authentication failure |
 | `403` | Missing permission, on the route or on a custom field |
 | `404` | Person or family not found; `PUT /pledges`, `POST /pledges/delete`: no such pledge, or the key of a payment |
-| `409` | The `/pledges` routes: the fiscal year does not start in January; `POST /pledges`, `PUT /pledges`: the donor already has a pledge for this fund and year; `PUT /pledges`, `POST /pledges/delete`: the key mixes payments, donors or fiscal years; `PUT /pledges`: pledge without donor; `POST /payments`: the `externalId` already exists with another content, with other capitals, or for a payment deleted in ChurchCRM since; `PUT /person/{id}/envelope`: number already held, or person envelope numbers turned off |
+| `409` | The `/pledges` routes: the fiscal year does not start in January; `POST /pledges`, `PUT /pledges`: the donor already has a pledge for this fund and year; `PUT /pledges`, `POST /pledges/delete`: the key mixes payments, donors or fiscal years; `PUT /pledges`: pledge without donor; `POST /payments`: the `externalId` already exists with another content, with other capitals, or for a payment deleted in ChurchCRM since; `POST /payments` with a `deposit`: the deposit is closed, or the payment is on another deposit; `PUT /person/{id}/envelope`: number already held, or person envelope numbers turned off |
 | `422` | Validation, unknown field, no field sent |
 | `500` | Internal error (`"Internal error"`, details in the ChurchCRM log) |
 | `501` | Envelope routes on a ChurchCRM before 7.9.2 |
@@ -849,7 +896,9 @@ with its SHA-256. Uninstalling erases the plugin settings.
 `POST /payments` keeps its payment links in a table of the plugin, `custom_routes_payment_link`,
 created on the first `GET /payments` or `POST /payments` after the upgrade. The MySQL account of
 ChurchCRM needs the `CREATE` privilege for that (it has it by default). Uninstalling the plugin
-does not drop the table: the links outlive an uninstall and a reinstall.
+does not drop the table: the links outlive an uninstall and a reinstall. The same goes for the
+deposit links, in `custom_routes_deposit_link`, created on the first `POST /payments` with a
+`deposit`.
 
 Since 0.8.0, the plugin is called Custom Routes: id `custom-routes`, routes
 under `/plugins/custom-routes`. The old id `people-sync` is a different

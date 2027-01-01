@@ -2,12 +2,14 @@
 
 namespace ChurchCRM\Plugins\CustomRoutes;
 
+use ChurchCRM\Authentication\AuthenticationManager;
 use ChurchCRM\dto\ChurchMetaData;
 use ChurchCRM\dto\PledgeGroupInput;
 use ChurchCRM\model\ChurchCRM\DonationFundQuery;
 use ChurchCRM\model\ChurchCRM\FamilyQuery;
 use ChurchCRM\model\ChurchCRM\Map\PledgeTableMap;
 use ChurchCRM\model\ChurchCRM\PersonQuery;
+use ChurchCRM\model\ChurchCRM\Pledge;
 use ChurchCRM\model\ChurchCRM\PledgeQuery;
 use ChurchCRM\Service\FinancialService;
 use ChurchCRM\Service\PledgeWriter;
@@ -25,16 +27,21 @@ use Propel\Runtime\Propel;
  * own finance pages do. No amount, comment or check number is ever logged or
  * put in an error.
  *
+ * @phpstan-import-type WantedDeposit from DepositFiling
+ *
  * @phpstan-type Line array{fundId: int, amount: string}
- * @phpstan-type Payment array{externalId: string, date: string, personId: int|null, familyId: int|null, familySent: bool, method: string, checkNumber: string|null, lines: list<Line>, comment: string}
+ * @phpstan-type Payment array{externalId: string, date: string, personId: int|null, familyId: int|null, familySent: bool, method: string, checkNumber: string|null, lines: list<Line>, comment: string, deposit: WantedDeposit|null}
  */
 class FinanceController
 {
     private const EXTERNAL_ID_PATTERN = '/^[A-Za-z0-9_-]{1,50}$/D';
+    private const EXTERNAL_ID_RULE = 'required, 1 to 50 characters from A-Z a-z 0-9 _ -';
+    private const COMMENT_RULE = 'text of 200 characters at most, without emoji';
     private const METHODS = ['CASH', 'CHECK', 'BANKDRAFT'];
     /** plg_CheckNo is a bigint(16): 16 digits at most. */
     private const CHECK_NUMBER_PATTERN = '/^[0-9]{1,16}$/D';
-    private const FIELDS = ['externalId', 'date', 'personId', 'familyId', 'method', 'checkNumber', 'fundId', 'amount', 'lines', 'comment'];
+    private const FIELDS = ['externalId', 'date', 'personId', 'familyId', 'method', 'checkNumber', 'fundId', 'amount', 'lines', 'comment', 'deposit'];
+    private const DEPOSIT_KEYS = ['externalId', 'date', 'comment'];
     private const LINE_KEYS = ['fundId', 'amount'];
     private const MIN_LINES = 2;
     private const MAX_LINES = 10;
@@ -52,6 +59,8 @@ class FinanceController
      * stable identity: editing a payment keeps its GroupKey (its row ids may change).
      * externalId is the identifier the calling application gave when it created the
      * payment through POST /payments (see PaymentLinks), null for any other payment.
+     * depositId is the ChurchCRM deposit the payment is on, null when on none or
+     * when that deposit no longer exists.
      *
      * @param mixed $from query parameter, validated here
      *
@@ -73,8 +82,10 @@ class FinanceController
             ->find();
 
         $items = [];
+        $onDeposit = [];
         foreach ($rows as $row) {
             $key = (string) $row->getGroupKey();
+            $onDeposit[$key][] = (int) $row->getDepId();
             if (!isset($items[$key])) {
                 $items[$key] = [
                     'key' => $key,
@@ -101,9 +112,11 @@ class FinanceController
 
         $items = array_values($items);
         $externalIds = PaymentLinks::externalIdsByKey(array_column($items, 'key'), $con);
+        $deposits = DepositFiling::existing(array_merge(...array_values($onDeposit)), $con);
         foreach ($items as &$item) {
             $item['total'] = round($item['total'], 2);
             $item['externalId'] = $externalIds[$item['key']] ?? null;
+            $item['depositId'] = DepositFiling::depositOf($onDeposit[$item['key']], $deposits);
         }
         unset($item);
         usort($items, fn (array $a, array $b) => [$a['date'], $a['id']] <=> [$b['date'], $b['id']]);
@@ -173,6 +186,10 @@ class FinanceController
      * when the payment was deleted in ChurchCRM since. The payment has one fund line
      * (fundId and amount) or 2 to 10 (lines), one ChurchCRM row per line.
      *
+     * With "deposit", the payment is put in that deposit (DepositFiling), in the
+     * same transaction: a new payment is created in it, and a replay files one
+     * that was on none.
+     *
      * The lookup and the creation run under a MySQL named lock (GET_LOCK), which
      * serializes simultaneous requests for one externalId, and the payment and its
      * link are written in one transaction. A check with a number and a family or a
@@ -205,6 +222,11 @@ class FinanceController
             // Always after the externalId lock, so two requests cannot wait for each other.
             $lockNames[] = sha1('check|' . $checkOwner . '|' . $payment['checkNumber']);
         }
+        if ($payment['deposit'] !== null) {
+            DepositLinks::ensureTable($con);
+            // After the payment's own locks, for the same reason.
+            $lockNames[] = DepositFiling::lockName($payment['deposit']['externalId']);
+        }
 
         $held = [];
         try {
@@ -215,7 +237,7 @@ class FinanceController
                 $held[] = $lockName;
             }
             // After the locks: the transaction must see what their previous holder committed.
-            [$key, $created, $writer] = FinanceTransaction::transactionRetryingConflicts(
+            [$key, $created, $depositId, $writer] = FinanceTransaction::transactionRetryingConflicts(
                 $con,
                 fn () => $this->recordPayment($payment, $payload, $con)
             );
@@ -228,45 +250,61 @@ class FinanceController
         // holds the hooks while a transaction is open, and nothing else releases them.
         $writer?->releaseHooks();
 
-        return [$created ? 201 : 200, ['success' => true, 'key' => $key, 'created' => $created]];
+        return [$created ? 201 : 200, ['success' => true, 'key' => $key, 'created' => $created, 'depositId' => $depositId]];
     }
 
     /**
      * One attempt: the payment already linked to the externalId, or its creation and
-     * its link, inside the caller's transaction. The writer of a new payment holds its
-     * hooks, for the caller to release after the commit.
+     * its link, inside the caller's transaction, and either way its filing in the
+     * deposit asked for. The writer of a new payment holds its hooks, for the caller
+     * to release after the commit.
      *
      * @param Payment $payment
      *
-     * @return array{0: string, 1: bool, 2: PledgeWriter|null} key, created, writer of a new payment
+     * @return array{0: string, 1: bool, 2: int|null, 3: PledgeWriter|null} key, created,
+     *         deposit the payment is on, writer of a new payment
      *
      * @throws HttpException 409 or 422
      */
     private function recordPayment(array $payment, object $payload, ConnectionInterface $con): array
     {
+        $wanted = $payment['deposit'];
+        $filing = new DepositFiling($con, (int) AuthenticationManager::getCurrentUser()->getId());
         $link = PaymentLinks::find($payment['externalId'], $con);
         if ($link !== null) {
-            $rows = PledgeQuery::create()->filterByGroupKey($link['groupKey'])->orderById()->find($con);
-            if ($link['externalId'] !== $payment['externalId'] || !$this->sameContent($rows->getArrayCopy(), $payment)) {
+            // Locked when it may be filed: the rows compared are then the rows moved.
+            $rows = $wanted !== null
+                ? $filing->lockPayment($link['groupKey'])
+                : array_values(PledgeQuery::create()->filterByGroupKey($link['groupKey'])->orderById()->find($con)->getArrayCopy());
+            if ($link['externalId'] !== $payment['externalId'] || !$this->sameContent($rows, $payment)) {
                 throw new HttpException(409, 'externalId already used with another content');
             }
+            if ($wanted !== null) {
+                $depositId = $filing->file($link['groupKey'], $rows, $wanted);
+            } else {
+                $onRows = array_map(static fn (Pledge $row): int => (int) $row->getDepId(), $rows);
+                $depositId = DepositFiling::depositOf($onRows, DepositFiling::existing($onRows, $con));
+            }
 
-            return [$link['groupKey'], false, null];
+            return [$link['groupKey'], false, $depositId, null];
         }
         $this->refuseRecordedCheck($payment, $con);
         $this->requireCheckNumberRule($payload);
+        $depositId = $wanted === null ? null : $filing->open($wanted);
+        $payload->DepositID = $depositId;
         $writer = PledgeWriter::forCurrentUser();
         $key = $writer->create(PledgeGroupInput::fromPayload($payload));
         $this->refuseJoinedFamily($payment, $key, $con);
         PaymentLinks::insert($payment['externalId'], $key, $con);
 
-        return [$key, true, $writer];
+        return [$key, true, $depositId, $writer];
     }
 
     /**
      * The payload ChurchCRM's own payment editor sends (FinancialService), without a
-     * deposit. PersonID is present only for a payment credited to a person: its mere
-     * presence tells PledgeWriter that the caller chose who gave.
+     * deposit: recordPayment() sets it, inside the transaction. PersonID is present
+     * only for a payment credited to a person: its mere presence tells PledgeWriter
+     * that the caller chose who gave.
      *
      * @param Payment $payment
      */
@@ -386,8 +424,8 @@ class FinanceController
         }
 
         $externalId = $body['externalId'] ?? null;
-        if (!is_string($externalId) || preg_match(self::EXTERNAL_ID_PATTERN, $externalId) !== 1) {
-            $errors['externalId'] = 'required, 1 to 50 characters from A-Z a-z 0-9 _ -';
+        if (!self::isExternalId($externalId)) {
+            $errors['externalId'] = self::EXTERNAL_ID_RULE;
         }
         $date = $body['date'] ?? null;
         if (!is_string($date) || !RecordSchema::isIsoDate($date)) {
@@ -398,13 +436,13 @@ class FinanceController
             $errors['method'] = 'one of ' . implode(', ', self::METHODS);
         }
         $comment = $body['comment'] ?? '';
-        // plg_comment is a 3-byte utf8 column: a 4-byte character (emoji) cannot be stored.
-        if (!is_string($comment) || mb_strlen($comment) > 200 || preg_match('/[\x{10000}-\x{10FFFF}]/u', $comment) === 1) {
-            $errors['comment'] = 'text of 200 characters at most, without emoji';
+        if (!self::isComment($comment)) {
+            $errors['comment'] = self::COMMENT_RULE;
         }
         $checkNumber = $this->validateCheckNumber($body, $errors);
         $lines = $this->validateLines($body, $errors);
         $donor = $this->validateDonor($body, $errors);
+        $deposit = $this->validateDeposit($body, $errors);
         if (!empty($errors)) {
             throw new HttpException(422, 'Invalid data', $errors);
         }
@@ -419,7 +457,65 @@ class FinanceController
             'checkNumber' => $checkNumber,
             'lines' => $lines,
             'comment' => (string) $comment,
+            'deposit' => $deposit,
         ];
+    }
+
+    /**
+     * The optional "deposit" of the body. Its date and comment have the rules of the
+     * payment's. Adds the invalid fields to $errors, with a fixed message.
+     *
+     * @param array<mixed> $body
+     * @param array<string, string> $errors
+     *
+     * @return WantedDeposit|null null when not sent or not of the right types; any
+     *         error added here refuses the request
+     */
+    private function validateDeposit(array $body, array &$errors): ?array
+    {
+        if (!array_key_exists('deposit', $body)) {
+            return null;
+        }
+        $raw = $body['deposit'];
+        if (!is_array($raw) || array_is_list($raw) || array_diff(array_keys($raw), self::DEPOSIT_KEYS) !== []) {
+            $errors['deposit'] = 'object with externalId, date and an optional comment expected';
+
+            return null;
+        }
+        $externalId = $raw['externalId'] ?? null;
+        if (!self::isExternalId($externalId)) {
+            $errors['deposit.externalId'] = self::EXTERNAL_ID_RULE;
+        }
+        $date = $raw['date'] ?? null;
+        if (!is_string($date) || !RecordSchema::isIsoDate($date)) {
+            $errors['deposit.date'] = 'YYYY-MM-DD date expected';
+        }
+        $comment = $raw['comment'] ?? '';
+        if (!self::isComment($comment)) {
+            $errors['deposit.comment'] = self::COMMENT_RULE;
+        }
+        if (!self::isExternalId($externalId) || !is_string($date) || !self::isComment($comment)) {
+            return null;
+        }
+
+        return ['externalId' => $externalId, 'date' => $date, 'comment' => $comment];
+    }
+
+    /** @phpstan-assert-if-true string $value */
+    private static function isExternalId(mixed $value): bool
+    {
+        return is_string($value) && preg_match(self::EXTERNAL_ID_PATTERN, $value) === 1;
+    }
+
+    /**
+     * plg_comment is a 3-byte utf8 column: a 4-byte character (emoji) cannot be stored.
+     * A deposit's comment follows the same rule.
+     *
+     * @phpstan-assert-if-true string $value
+     */
+    private static function isComment(mixed $value): bool
+    {
+        return is_string($value) && mb_strlen($value) <= 200 && preg_match('/[\x{10000}-\x{10FFFF}]/u', $value) !== 1;
     }
 
     /**
@@ -608,7 +704,7 @@ class FinanceController
      * when the request sent it: without it, a person who changed family since still
      * matches. The identity (externalId and key) is the link's, checked by the caller.
      *
-     * @param array<\ChurchCRM\model\ChurchCRM\Pledge> $rows
+     * @param array<Pledge> $rows
      * @param Payment $payment
      */
     private function sameContent(array $rows, array $payment): bool
