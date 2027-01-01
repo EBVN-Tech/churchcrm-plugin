@@ -1281,6 +1281,20 @@ wait
 expect_eq 'deposit: closed meanwhile: nothing written' "$(state)" "$BEFORE"
 sql <<<"UPDATE deposit_dep SET dep_Closed = 0 WHERE dep_ID = $DEP_A" || { echo "FAIL: cannot reopen the deposit"; exit 1; }
 
+# The donor is locked before the deposit, as ChurchCRM does: a writer that holds the donor can
+# still write the deposit, without a deadlock (KL-443).
+deadlocks() { sqlval "SELECT VARIABLE_VALUE FROM information_schema.global_status WHERE VARIABLE_NAME = 'INNODB_DEADLOCKS'"; }
+DEADLOCKS="$(deadlocks)"
+BEFORE="$(state)"
+(sql <<<"START TRANSACTION; SELECT per_ID FROM person_per WHERE per_ID = 5 FOR UPDATE; SELECT SLEEP(4); UPDATE deposit_dep SET dep_Closed = 1 WHERE dep_ID = $DEP_A; COMMIT" >/dev/null 2>&1) &
+sleep 1
+post "$FIN_KEY" /payments "$(payload kl443-order "| del(.familyId) | .personId = 5 $(with_deposit kl441-dep-a)")"
+wait
+expect_eq 'deposit: the donor is locked first: no deadlock with a writer holding the donor' "$(deadlocks)" "$DEADLOCKS"
+status_is 'deposit: the deposit it closed meanwhile refuses the payment: 409' 409
+expect_eq 'deposit: closed by that writer: nothing written' "$(state)" "$BEFORE"
+sql <<<"UPDATE deposit_dep SET dep_Closed = 0 WHERE dep_ID = $DEP_A" || { echo "FAIL: cannot reopen the deposit"; exit 1; }
+
 # Already on another deposit: refused, and no deposit is created for the request.
 OTHER_BODY='{success: false, error: "Deposit refused", fields: {deposit: "already in another deposit"}}'
 post "$FIN_KEY" /payments "$(payload kl441-c "$(with_deposit kl441-dep-c)")"
