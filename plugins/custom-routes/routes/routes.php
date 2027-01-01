@@ -8,6 +8,7 @@
 use ChurchCRM\Authentication\AuthenticationManager;
 use ChurchCRM\dto\SystemConfig;
 use ChurchCRM\Plugins\CustomRoutes\CompanyController;
+use ChurchCRM\Plugins\CustomRoutes\DepositController;
 use ChurchCRM\Plugins\CustomRoutes\EnvelopeController;
 use ChurchCRM\Plugins\CustomRoutes\FinanceController;
 use ChurchCRM\Plugins\CustomRoutes\HttpException;
@@ -30,6 +31,7 @@ $finance = new FinanceController($plugin);
 $envelopes = new EnvelopeController($plugin);
 $companies = new CompanyController($plugin);
 $pledges = new PledgeController();
+$deposits = new DepositController();
 
 /**
  * Runs an action and formats the JSON response. Logs only contain the
@@ -77,6 +79,8 @@ $app->get('/custom-routes/ping', function (Request $request, Response $response)
         'noteEdit' => true,
         // The four /pledges routes are there.
         'pledges' => true,
+        // "deposit" and "depositId" of /payments, and the two /deposits routes, are there.
+        'deposits' => true,
         // null before ChurchCRM 7.9.2, else whether person envelope numbers are turned on.
         'personEnvelopes' => EnvelopeController::personEnvelopesState(),
         'configured' => $plugin->isConfigured(),
@@ -147,6 +151,16 @@ $app->post('/custom-routes/payments', function (Request $request, Response $resp
 
 $app->get('/custom-routes/funds', function (Request $request, Response $response) use ($finance, $respond): Response {
     return $respond($request, $response, fn () => $finance->funds());
+});
+
+// Whether a deposit named by the calling application exists and is closed, and the
+// filing of payments already recorded (Finance permission). The payment keys are
+// sent in the body, never in the address.
+$app->get('/custom-routes/deposits', function (Request $request, Response $response) use ($deposits, $respond): Response {
+    return $respond($request, $response, fn () => $deposits->deposit($request->getQueryParams()['externalId'] ?? null));
+});
+$app->post('/custom-routes/deposits/payments', function (Request $request, Response $response) use ($deposits, $respond): Response {
+    return $respond($request, $response, fn () => $deposits->filePayments($request->getParsedBody()));
 });
 
 // Pledges of one year, with what was paid to the pledged funds (Finance permission).

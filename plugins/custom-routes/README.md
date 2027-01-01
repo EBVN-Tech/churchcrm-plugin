@@ -59,7 +59,7 @@ Base: `/plugins/custom-routes`. Fields, responses and errors in detail: [`docs/S
 
 | Method | Route | Purpose | Required permission |
 |---|---|---|---|
-| `GET` | `/ping` | checks the installation and settings; `pledges` tells that the pledge routes are there, `personEnvelopes` tells whether person envelope numbers are on | valid key |
+| `GET` | `/ping` | checks the installation and settings; `pledges` tells that the pledge routes are there, `personEnvelopes` tells whether person envelope numbers are on; `deposits` tells that the deposit routes are there | valid key |
 | `GET` | `/{persons,families}` | full lists, excluding the excluded group | valid key |
 | `GET` | `/companies` | the persons whose classification marks them as a company, with their address, envelope number, registration number, legal form and email | Finance |
 | `GET` | `/church` | the church's tax ID | Finance |
@@ -71,6 +71,8 @@ Base: `/plugins/custom-routes`. Fields, responses and errors in detail: [`docs/S
 | `PATCH` | `/person/{id}/note/{noteId}` | replaces the text of a public note, whoever wrote it | EditRecords |
 | `GET` | `/payments?from=YYYY-MM-DD` | payments since a date, one element per payment (several fund lines), with its `personId`, its `checkNumber`, the `externalId` the route was given and, since 0.16.0, the `depositId` it is on | Finance |
 | `POST` | `/payments` | creates a payment once per `externalId`, credited to a family (`familyId`) or a person (`personId`), over one fund (`fundId`, `amount`) or 2 to 10 (`lines`) (the response carries the key ChurchCRM generated; same request again: same payment, `409` if the content differs; a `CHECK` payment takes a `checkNumber`, recorded once per family and per person, and is refused without one when ChurchCRM requires it; the key of a check carries its number: do not log it or put it in a URL; since 0.16.0, an optional `deposit` puts it in a `Bank` deposit named by the application, found or created in the same transaction, `409` when that deposit is closed or the payment is on another one) | Finance |
+| `GET` | `/deposits?externalId=` | since 0.16.0, the number of the deposit the application named, and whether it is closed; `null` when it does not exist | Finance |
+| `POST` | `/deposits/payments` | since 0.16.0, puts payments already recorded in a deposit (`add`, the deposit is created when missing) and takes others out (`remove`), all or nothing, 500 keys at most, keys in the body; `409` when the deposit is closed and something would change, or a payment is on another one; never closes or deletes a deposit | Finance |
 | `GET` | `/pledges?year=YYYY` | the pledges of one year, one element per pledge and fund, with the payments of that year to the pledged funds summed by person, family and fund; `409` when the fiscal year does not start in January | Finance |
 | `POST` | `/pledges` | records a pledge of a person for one fund and year, once: a second one is a `409` | Finance |
 | `PUT` | `/pledges` | changes the amount or the fund of a pledge, under the same key; the same request again changes nothing | Finance |

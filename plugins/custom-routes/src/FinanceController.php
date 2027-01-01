@@ -34,14 +34,10 @@ use Propel\Runtime\Propel;
  */
 class FinanceController
 {
-    private const EXTERNAL_ID_PATTERN = '/^[A-Za-z0-9_-]{1,50}$/D';
-    private const EXTERNAL_ID_RULE = 'required, 1 to 50 characters from A-Z a-z 0-9 _ -';
-    private const COMMENT_RULE = 'text of 200 characters at most, without emoji';
     private const METHODS = ['CASH', 'CHECK', 'BANKDRAFT'];
     /** plg_CheckNo is a bigint(16): 16 digits at most. */
     private const CHECK_NUMBER_PATTERN = '/^[0-9]{1,16}$/D';
     private const FIELDS = ['externalId', 'date', 'personId', 'familyId', 'method', 'checkNumber', 'fundId', 'amount', 'lines', 'comment', 'deposit'];
-    private const DEPOSIT_KEYS = ['externalId', 'date', 'comment'];
     private const LINE_KEYS = ['fundId', 'amount'];
     private const MIN_LINES = 2;
     private const MAX_LINES = 10;
@@ -290,7 +286,11 @@ class FinanceController
         }
         $this->refuseRecordedCheck($payment, $con);
         $this->requireCheckNumberRule($payload);
-        $depositId = $wanted === null ? null : $filing->open($wanted);
+        $depositId = null;
+        if ($wanted !== null) {
+            $filing->lockParties($payment['personId'], $payment['familyId']);
+            $depositId = $filing->open($wanted);
+        }
         $payload->DepositID = $depositId;
         $writer = PledgeWriter::forCurrentUser();
         $key = $writer->create(PledgeGroupInput::fromPayload($payload));
@@ -424,8 +424,8 @@ class FinanceController
         }
 
         $externalId = $body['externalId'] ?? null;
-        if (!self::isExternalId($externalId)) {
-            $errors['externalId'] = self::EXTERNAL_ID_RULE;
+        if (!FinanceSupport::isExternalId($externalId)) {
+            $errors['externalId'] = FinanceSupport::EXTERNAL_ID_RULE;
         }
         $date = $body['date'] ?? null;
         if (!is_string($date) || !RecordSchema::isIsoDate($date)) {
@@ -436,13 +436,13 @@ class FinanceController
             $errors['method'] = 'one of ' . implode(', ', self::METHODS);
         }
         $comment = $body['comment'] ?? '';
-        if (!self::isComment($comment)) {
-            $errors['comment'] = self::COMMENT_RULE;
+        if (!FinanceSupport::isComment($comment)) {
+            $errors['comment'] = FinanceSupport::COMMENT_RULE;
         }
         $checkNumber = $this->validateCheckNumber($body, $errors);
         $lines = $this->validateLines($body, $errors);
         $donor = $this->validateDonor($body, $errors);
-        $deposit = $this->validateDeposit($body, $errors);
+        $deposit = array_key_exists('deposit', $body) ? DepositFiling::validate($body['deposit'], $errors) : null;
         if (!empty($errors)) {
             throw new HttpException(422, 'Invalid data', $errors);
         }
@@ -459,63 +459,6 @@ class FinanceController
             'comment' => (string) $comment,
             'deposit' => $deposit,
         ];
-    }
-
-    /**
-     * The optional "deposit" of the body. Its date and comment have the rules of the
-     * payment's. Adds the invalid fields to $errors, with a fixed message.
-     *
-     * @param array<mixed> $body
-     * @param array<string, string> $errors
-     *
-     * @return WantedDeposit|null null when not sent or not of the right types; any
-     *         error added here refuses the request
-     */
-    private function validateDeposit(array $body, array &$errors): ?array
-    {
-        if (!array_key_exists('deposit', $body)) {
-            return null;
-        }
-        $raw = $body['deposit'];
-        if (!is_array($raw) || array_is_list($raw) || array_diff(array_keys($raw), self::DEPOSIT_KEYS) !== []) {
-            $errors['deposit'] = 'object with externalId, date and an optional comment expected';
-
-            return null;
-        }
-        $externalId = $raw['externalId'] ?? null;
-        if (!self::isExternalId($externalId)) {
-            $errors['deposit.externalId'] = self::EXTERNAL_ID_RULE;
-        }
-        $date = $raw['date'] ?? null;
-        if (!is_string($date) || !RecordSchema::isIsoDate($date)) {
-            $errors['deposit.date'] = 'YYYY-MM-DD date expected';
-        }
-        $comment = $raw['comment'] ?? '';
-        if (!self::isComment($comment)) {
-            $errors['deposit.comment'] = self::COMMENT_RULE;
-        }
-        if (!self::isExternalId($externalId) || !is_string($date) || !self::isComment($comment)) {
-            return null;
-        }
-
-        return ['externalId' => $externalId, 'date' => $date, 'comment' => $comment];
-    }
-
-    /** @phpstan-assert-if-true string $value */
-    private static function isExternalId(mixed $value): bool
-    {
-        return is_string($value) && preg_match(self::EXTERNAL_ID_PATTERN, $value) === 1;
-    }
-
-    /**
-     * plg_comment is a 3-byte utf8 column: a 4-byte character (emoji) cannot be stored.
-     * A deposit's comment follows the same rule.
-     *
-     * @phpstan-assert-if-true string $value
-     */
-    private static function isComment(mixed $value): bool
-    {
-        return is_string($value) && mb_strlen($value) <= 200 && preg_match('/[\x{10000}-\x{10FFFF}]/u', $value) !== 1;
     }
 
     /**

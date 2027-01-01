@@ -1281,6 +1281,30 @@ wait
 expect_eq 'deposit: closed meanwhile: nothing written' "$(state)" "$BEFORE"
 sql <<<"UPDATE deposit_dep SET dep_Closed = 0 WHERE dep_ID = $DEP_A" || { echo "FAIL: cannot reopen the deposit"; exit 1; }
 
+# The family and the people are locked before the deposit, in the order ChurchCRM takes them
+# (family, then person): a writer doing so at the same time is not deadlocked (KL-443). The
+# writer locks family 1, waits, runs <its next locks>, then closes the deposit. The waiting
+# is what lets the payment take its own locks in between.
+deadlocks() { sqlval "SELECT VARIABLE_VALUE FROM information_schema.global_status WHERE VARIABLE_NAME = 'INNODB_DEADLOCKS'"; }
+# against_writer <description> <payment externalId> <payload filter> <next locks of the writer>
+against_writer() {
+    local count before writer
+    count="$(deadlocks)"
+    before="$(state)"
+    (sql <<<"START TRANSACTION; SELECT fam_ID FROM family_fam WHERE fam_ID = 1 FOR UPDATE; SELECT SLEEP(4); $4 UPDATE deposit_dep SET dep_Closed = 1 WHERE dep_ID = $DEP_A; COMMIT" >/dev/null 2>&1) &
+    writer=$!
+    sleep 1
+    post "$FIN_KEY" /payments "$(payload "$2" "$3 $(with_deposit kl441-dep-a)")"
+    wait "$writer"
+    expect_eq "deposit: $1: the other writer succeeds" "$?" 0
+    expect_eq "deposit: $1: no deadlock" "$(deadlocks)" "$count"
+    status_is "deposit: $1: the deposit it closed meanwhile refuses the payment: 409" 409
+    expect_eq "deposit: $1: nothing written" "$(state)" "$before"
+    sql <<<"UPDATE deposit_dep SET dep_Closed = 0 WHERE dep_ID = $DEP_A" || { echo "FAIL: cannot reopen the deposit"; exit 1; }
+}
+against_writer 'a donor with a family' kl443-donor '| del(.familyId) | .personId = 5' 'SELECT per_ID FROM person_per WHERE per_ID = 5 FOR UPDATE;'
+against_writer 'a family without donor' kl443-family '' ''
+
 # Already on another deposit: refused, and no deposit is created for the request.
 OTHER_BODY='{success: false, error: "Deposit refused", fields: {deposit: "already in another deposit"}}'
 post "$FIN_KEY" /payments "$(payload kl441-c "$(with_deposit kl441-dep-c)")"
