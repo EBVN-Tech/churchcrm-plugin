@@ -16,8 +16,10 @@ use Propel\Runtime\Connection\ConnectionInterface;
  * reopened or deleted here.
  *
  * Every write method runs inside the caller's transaction, under the named lock
- * lockName(), with DepositLinks::ensureTable() done before the transaction. Rows
- * are locked in this order: the acting person, the payment, then the deposit.
+ * lockName(), with DepositLinks::ensureTable() done before the transaction. To file
+ * a payment, rows are locked in this order: the acting person, the payment, then the
+ * deposit. For a new payment, open() locks the deposit before PledgeWriter takes
+ * its own locks.
  *
  * ChurchCRM 7.9.0 does not lock a deposit when it writes a payment to it, so the
  * share lock taken here is what keeps it open until the commit.

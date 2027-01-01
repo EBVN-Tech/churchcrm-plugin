@@ -125,7 +125,7 @@ What the plugin can and cannot do:
 | Capability | Used | Detail |
 |---|---|---|
 | New HTTP routes | yes | only behind ChurchCRM's API key check; each write also checks the key account's permissions |
-| Database read | yes | persons, families, custom fields, lists, events and attendance; with the Finance permission, payments, pledges, funds, envelope numbers, companies and the church's tax ID |
+| Database read | yes | persons, families, custom fields, lists, events and attendance; with the Finance permission, payments, deposits, pledges, funds, envelope numbers, companies and the church's tax ID |
 | Database write | yes | Propel models; custom field values with prepared SQL statements (values bound, column names taken from ChurchCRM's own field definitions); a person's envelope number through ChurchCRM's `EnvelopeService`; a `Bank` deposit through its Propel model, and the deposit of a payment already recorded (logged in the finance audit log), never closing or deleting a deposit; pledges and payments through ChurchCRM's `PledgeWriter`, serialized by a MySQL named lock (three exceptions go through the Propel model: removing one fund of a pledge that has no donor and giving each row of a key its own date, method and schedule back, both logged in the finance audit log, and setting a family stored as `0` to `NULL`), and the link from each payment's `externalId` to its key in the plugin's own table `custom_routes_payment_link`, and from each deposit's `externalId` to its number in `custom_routes_deposit_link` (both created on first use) |
 | Outbound network calls | no | |
 | File system writes | no | |

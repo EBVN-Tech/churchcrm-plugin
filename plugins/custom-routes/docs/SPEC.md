@@ -16,7 +16,8 @@ the `person.created`, `person.updated`, `family.created`,
 Payments are written by ChurchCRM's own `FinancialService` (see `POST /payments`),
 never by SQL into `pledge_plg`. A person's envelope number is written by ChurchCRM's own
 `EnvelopeService` (see `PUT /person/{id}/envelope`). Pledges are written by ChurchCRM's
-`PledgeWriter` (see `POST /pledges`).
+`PledgeWriter` (see `POST /pledges`). A deposit is written through its Propel model (see
+`POST /payments`).
 
 The calling application decides itself between creation and update:
 it keeps the ChurchCRM ID returned on creation. No known
@@ -843,7 +844,7 @@ Body: `{ "success": false, "error": "…", "fields": { "email": "invalid format"
 | `302` | Missing key: ChurchCRM redirects to its login page. The client does not follow redirects and treats this case as an authentication failure |
 | `403` | Missing permission, on the route or on a custom field |
 | `404` | Person or family not found; `PUT /pledges`, `POST /pledges/delete`: no such pledge, or the key of a payment |
-| `409` | The `/pledges` routes: the fiscal year does not start in January; `POST /pledges`, `PUT /pledges`: the donor already has a pledge for this fund and year; `PUT /pledges`, `POST /pledges/delete`: the key mixes payments, donors or fiscal years; `PUT /pledges`: pledge without donor; `POST /payments`: the `externalId` already exists with another content, with other capitals, or for a payment deleted in ChurchCRM since; `PUT /person/{id}/envelope`: number already held, or person envelope numbers turned off |
+| `409` | The `/pledges` routes: the fiscal year does not start in January; `POST /pledges`, `PUT /pledges`: the donor already has a pledge for this fund and year; `PUT /pledges`, `POST /pledges/delete`: the key mixes payments, donors or fiscal years; `PUT /pledges`: pledge without donor; `POST /payments`: the `externalId` already exists with another content, with other capitals, or for a payment deleted in ChurchCRM since; `POST /payments` with a `deposit`: the deposit is closed, or the payment is on another deposit; `PUT /person/{id}/envelope`: number already held, or person envelope numbers turned off |
 | `422` | Validation, unknown field, no field sent |
 | `500` | Internal error (`"Internal error"`, details in the ChurchCRM log) |
 | `501` | Envelope routes on a ChurchCRM before 7.9.2 |
