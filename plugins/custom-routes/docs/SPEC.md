@@ -159,8 +159,11 @@ setting is empty).
 
 All families, sorted by name, with `memberCount` (excluding the excluded group):
 `id`, `name`, `address1`, `address2`, `zip`, `city`, `homePhone`, `active`,
-`memberCount`. A family has no email: ChurchCRM 7.9.0 drops `fam_Email`, so
+`memberCount`, `weddingDate`. A family has no email: ChurchCRM 7.9.0 drops `fam_Email`, so
 the field is neither read nor written (a body that sends it gets a 422).
+
+Since 0.16.0, `weddingDate` is the family's wedding date (`fam_WeddingDate`) as `YYYY-MM-DD`,
+`null` when the family has none. The key is always there.
 
 ### `GET /companies`
 
@@ -868,6 +871,10 @@ accounts, fields and funds). The hook scenarios also need the test-only plugin o
 Pledges (`GET`, `POST`, `PUT /pledges`, `POST /pledges/delete`): `scripts/test-pledge-routes.sh`, on a
 disposable ChurchCRM 7.9.0 or later (`seed` on a fresh database, then the scenarios). Its hook scenarios
 also need the test-only plugin of `tests/hook-probe/`. Same warning: it writes to the database.
+
+Families (`GET /families`, the wedding date of `PATCH /family/{id}`): `scripts/test-family-routes.sh`,
+on a disposable ChurchCRM 7.9.0 or later (`seed` on a fresh database, then the scenarios). Same
+warning: it writes to the database.
 
 Companies and church (`/companies`, `/church`): `scripts/test-company-routes.sh`, on a disposable ChurchCRM 7.9.0 or
 later (`seed` on a fresh database, then the scenarios). Same warning: it writes to the database.

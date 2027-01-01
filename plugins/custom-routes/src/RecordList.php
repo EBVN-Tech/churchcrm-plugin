@@ -99,6 +99,7 @@ class RecordList
                 'homePhone' => $family->getHomePhone(),
                 'active' => $family->getDateDeactivated() === null,
                 'memberCount' => $counts[$id] ?? 0,
+                'weddingDate' => $family->getWeddingdate('Y-m-d'),
             ];
         }
 
