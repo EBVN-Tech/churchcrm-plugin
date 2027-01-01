@@ -316,8 +316,11 @@ close_deposit "$DEP_A" 0
 expect_eq 'unknown payment: nothing written' "$(state)" "$BEFORE"
 
 # --- All or nothing: a write that fails leaves nothing behind ---
-sql <<<"CREATE TRIGGER kl443_fail BEFORE UPDATE ON pledge_plg FOR EACH ROW BEGIN IF OLD.plg_plgID = 106 THEN SIGNAL SQLSTATE '45000'; END IF; END" \
-    || { echo "FAIL: cannot create the failing trigger"; exit 1; }
+sql <<'SQL' || { echo "FAIL: cannot create the failing trigger"; exit 1; }
+DELIMITER //
+CREATE TRIGGER kl443_fail BEFORE UPDATE ON pledge_plg FOR EACH ROW
+BEGIN IF OLD.plg_plgID = 106 THEN SIGNAL SQLSTATE '45000'; END IF; END//
+SQL
 BEFORE="$(state)"
 file zzdep443-rollback "$(keys "$KD" "$KE")" '[]'
 status_is 'a row cannot be written: 500' 500
