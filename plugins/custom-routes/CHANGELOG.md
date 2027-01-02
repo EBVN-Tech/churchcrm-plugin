@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.16.0](https://github.com/EBVN-Tech/churchcrm-plugin/compare/custom-routes-v0.15.0...custom-routes-v0.16.0) (2027-01-01)
+
+
+### Features
+
+* **custom-routes:** create, update and delete pledges [KL-408] ([#50](https://github.com/EBVN-Tech/churchcrm-plugin/issues/50)) ([c221b17](https://github.com/EBVN-Tech/churchcrm-plugin/commit/c221b17b13b36b26de7c683d74d121027e536927))
+* **custom-routes:** file existing payments in a deposit [KL-443] ([#53](https://github.com/EBVN-Tech/churchcrm-plugin/issues/53)) ([1f98703](https://github.com/EBVN-Tech/churchcrm-plugin/commit/1f987034507f109c36cb20bcf9e3f4c9b99befc2))
+* **custom-routes:** file payments in a deposit [KL-441] ([#52](https://github.com/EBVN-Tech/churchcrm-plugin/issues/52)) ([ac17df8](https://github.com/EBVN-Tech/churchcrm-plugin/commit/ac17df875335b69a940dc1630d330b5c98c3a7d6))
+* **custom-routes:** read a year of pledges and payments [KL-406] ([#48](https://github.com/EBVN-Tech/churchcrm-plugin/issues/48)) ([dc4d6cd](https://github.com/EBVN-Tech/churchcrm-plugin/commit/dc4d6cdb13eaac5030a909b4c0aeac7563ffa524))
+* **custom-routes:** return the wedding date of families [KL-437] ([#51](https://github.com/EBVN-Tech/churchcrm-plugin/issues/51)) ([0675211](https://github.com/EBVN-Tech/churchcrm-plugin/commit/0675211a046b67fdf536062c7729370801af266e))
+
 ## [0.15.0](https://github.com/EBVN-Tech/churchcrm-plugin/compare/custom-routes-v0.14.0...custom-routes-v0.15.0) (2026-12-30)
 
 
